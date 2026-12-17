@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 set(CMAKE_OSX_DEPLOYMENT_TARGET "27.0" CACHE STRING "Minimum macOS version")
-project(Virtual-Wii-U VERSION 1.0.1 LANGUAGES C CXX OBJCXX)
+project(Virtual-Wii-U VERSION 1.0.2 LANGUAGES C CXX OBJCXX)
 
 if(NOT APPLE)
     message(FATAL_ERROR "Virtual-Wii-U is a macOS-only project.")

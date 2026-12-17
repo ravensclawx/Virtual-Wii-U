@@ -149,7 +149,7 @@ NSTextField* Label(NSString* text, NSRect r, BOOL secondary = NO, BOOL bold = NO
         auto title = Label(@"Welcome to Virtual Wii U", NSMakeRect(100, top + 31, 380, 30));
         title.font = [NSFont systemFontOfSize:23 weight:NSFontWeightBold];
         [v addSubview:title];
-        [v addSubview:Label(@"Download system software from Nintendo to get started.",
+        [v addSubview:Label(@"Download system software to get started.",
                             NSMakeRect(100, top + 9, 380, 20), YES)];
     }
     [self refreshIdentityLabel];

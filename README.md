@@ -19,7 +19,7 @@ Download the ZIP from [Releases](https://github.com/ravensclawx/Virtual-Wii-U/re
 1. Select your region and system version. **Latest** is the default.
 2. For a fresh console, leave **Console Identity** blank. To import your console’s identity, select its matching `otp.bin` and `seeprom.bin` files.
 3. Enter any missing keys as 32 hexadecimal digits each. Importing an identity can supply four keys. You’ll still need the Espresso Ancast key.
-4. Click **Download & Install**. The installer downloads system software from Nintendo where available and creates a virtual NAND for your settings and saves.
+4. Click **Download & Install**. The installer downloads system software where available and creates a virtual NAND for your settings and saves.
 5. Allow camera and microphone access if you want to use them with the built-in GamePad. You can change these permissions later.
 6. The console and GamePad start automatically. When prompted, choose **Console → Press Sync** (⌘Y), then **GamePad → Press Sync** (Y). Tap the four symbols on the GamePad in the order shown on the TV.
 7. Follow the remaining prompts on the GamePad. On later launches, press ⌘P to turn on the console.
