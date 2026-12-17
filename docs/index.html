@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Virtual Wii U — Wii U emulation for Apple silicon</title>
+    <meta
+      name="description"
+      content="Explore the Wii U Menu, GamePad controls and system software on Apple silicon Macs with Virtual Wii U, an experimental open-source emulator."
+    />
+    <meta property="og:image" content="https://ravensclawx.github.io/Virtual-Wii-U/media/poster.jpg" />
+    <meta property="og:title" content="Virtual Wii U for Mac" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="stylesheet" href="style.css" />
+    <script src="site.js" defer></script>
+  </head>
+  <body id="top">
+    <a class="skip" href="#main">Skip to content</a>
+    <header>
+      <div class="wrap bar">
+        <a href="#top"><img width="176" height="31" src="wordmark.png" alt="Virtual Wii U home" /></a>
+        <button id="toggle" aria-expanded="false" aria-controls="links">Menu</button>
+        <nav id="links" aria-label="Main">
+          <a href="#top" aria-current="location">Overview</a><a href="#video">Video</a
+          ><a href="#features">Features</a><a href="#gallery">Gallery</a>
+        </nav>
+        <a class="pill small" href="#start">Download <span aria-hidden="true">↗</span></a>
+      </div>
+    </header>
+    <main id="main">
+      <section class="hero">
+        <div class="wrap intro">
+          <div class="copy">
+            <div class="platform">
+              <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d="M17 1c0 3-2 5-5 5 0-2 2-5 5-5ZM21 9c-4 2-4 7 0 8-1 3-3 6-5 6-1.6 0-2.4-1-4-1s-2.5 1-4 1C5 23 2 17 2 13c0-4 3-7 6-7 1.6 0 3 1 4 1s3-1 5-1q3 0 4 3Z"
+                />
+              </svg>
+              Built for Apple silicon
+            </div>
+            <h1>Virtual Wii U<br /><span>for Mac.</span></h1>
+            <p>
+              Run the Wii U console and GamePad side by side on your Mac. Use your keyboard to play and click the GamePad screen to tap it.
+            </p>
+            <div class="actions">
+              <a class="pill" href="#video"><svg aria-hidden="true" width="14" height="16" viewBox="0 0 14 16"><path fill="currentColor" d="M1 1Q1 0 2 1L13 7Q14 8 13 9L2 15Q1 16 1 15Z"/></svg>Watch trailer</a
+              ><a class="secondary" href="#gallery"
+                ><svg aria-hidden="true" viewBox="0 0 24 24">
+                  <rect x="2" y="3" width="20" height="18" rx="4" />
+                  <circle cx="8" cy="9" r="2" />
+                  <path d="m3 18 5-4 3 2 5-6 6 7" /></svg
+                >Gallery</a
+              >
+            </div>
+            <small>v1.0.1 <b>·</b> macOS 27+ <b>·</b> Experimental</small>
+          </div>
+          <div class="art">
+            <i></i><i></i><i></i><i></i>
+            <div class="device">
+              <img
+                width="800"
+                height="470"
+                src="gamepad.svg"
+                alt="Illustration of a white GamePad displaying the Virtual Wii U logo"
+              />
+            </div>
+            <label class="slider" title="Adjust the illustration’s brightness">
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <circle cx="12" cy="12" r="5" />
+                <path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2" />
+              </svg>
+              <input aria-label="Illustration brightness" type="range" min="1" max="5" value="5" />
+            </label>
+          </div>
+        </div>
+      </section>
+      <section id="video" class="wrap" aria-labelledby="video-title">
+        <div class="banner">
+          <svg class="wave" viewBox="0 0 1100 330" preserveAspectRatio="none" aria-hidden="true"></svg>
+          <div>
+            <div class="eyebrow">Trailer · 34 seconds</div>
+            <h2 id="video-title">From first boot to the Wii U Menu</h2>
+            <p id="demo-description">Watch the GamePad pair with the console, then explore WaraWara Plaza and System Settings.</p>
+            <video controls playsinline preload="metadata" poster="media/poster.jpg" src="media/tour.mp4"
+                   aria-labelledby="video-title" aria-describedby="demo-description">
+              <track kind="captions" srclang="en" label="English" src="media/captions.vtt" />
+            </video>
+          </div>
+        </div>
+      </section>
+      <section class="wrap block" id="features">
+        <div class="eyebrow">Features</div>
+        <h2>Two screens, one Mac</h2>
+        <div class="grid">
+          <article id="menu">
+            <h3>Wii U Menu</h3>
+            <p>The console and GamePad each run their own firmware. Show both screens in one window or switch to just the TV or GamePad.</p>
+          </article>
+          <article id="controls">
+            <h3>Custom controls</h3>
+            <p>Map keys to the GamePad, Wii Remote or Pro Controller. Save a layout for each and use your mouse as a Wii Remote pointer.</p>
+          </article>
+          <article id="real-gamepad">
+            <h3>Physical GamePad</h3>
+            <p>Connect a supported RTL8822BU 5 GHz USB Wi-Fi adapter and choose <strong>GamePad → Use Real GamePad</strong>. Save first, as switching restarts the console.</p>
+          </article>
+          <article id="nand">
+            <h3>Virtual NAND</h3>
+            <p>Setup creates the console’s internal storage on your Mac. Your games, saves and settings stay there between sessions.</p>
+          </article>
+          <article id="account">
+            <h3>Nintendo Network ID</h3>
+            <p>Create or link an ID in Wii U User Settings. You can start fresh or import the identity of your own console.</p>
+          </article>
+          <article id="chat">
+            <h3>Wii U Chat</h3>
+            <p>Make two-way video calls with the built-in GamePad. We verified live calls using the Mac’s camera and microphone.</p>
+          </article>
+        </div>
+      </section>
+      <section id="gallery" class="tinted">
+        <div class="wrap block">
+          <div class="eyebrow">Gallery</div>
+          <h2>Inside Virtual Wii U</h2>
+          <div class="shots"></div>
+        </div>
+      </section>
+      <section class="wrap block start" id="start">
+        <div>
+          <div class="eyebrow">Get started</div>
+          <h2>Virtual Wii U for Mac</h2>
+          <a class="pill" href="https://github.com/ravensclawx/Virtual-Wii-U/releases/latest">
+            Download for Mac <span aria-hidden="true">↗</span>
+          </a>
+          <p class="release-links">
+            <span>Apple silicon · macOS 27+ · Ad hoc signed</span>
+            <a href="https://github.com/ravensclawx/Virtual-Wii-U">View on GitHub</a>
+          </p>
+        </div>
+        <div>
+          <h3>What you’ll need</h3>
+          <p>
+            An Apple silicon Mac running macOS 27 or later, an internet connection for setup and keys
+            from your own Wii U. The installer downloads system software from Nintendo where available.
+            Wii U system software, keys and games aren’t bundled.
+          </p>
+          <h3>Set up a fresh console</h3>
+          <p>
+            Choose your region, leave Version on <strong>Latest</strong> and enter your Wii U keys.
+            Leave Console Identity blank and click <strong>Download &amp; Install</strong>.
+            The app builds your virtual NAND and starts the console and GamePad automatically.
+            <a href="https://github.com/ravensclawx/Virtual-Wii-U#set-up-your-wii-u">Follow the pairing steps</a>.
+          </p>
+          <h3>What to expect</h3>
+          <p>
+            Some games have graphics issues or won’t start. Online features depend on service availability. The app isn’t notarized, so macOS may block it on first launch.
+          </p>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <div class="wrap">
+        <img src="wordmark.png" width="146" height="26" alt="Virtual Wii U" /><small
+          >Independent open-source project by RavensClawX. Unaffiliated with Nintendo.</small
+        ><a href="#top">Back to top ↑</a>
+      </div>
+    </footer>
+    <dialog aria-label="Screenshot viewer">
+      <form method="dialog"><button aria-label="Close screenshot">×</button></form>
+      <img alt="" />
+      <div>
+        <button aria-label="Previous screenshot">←</button><span aria-live="polite"></span
+        ><button aria-label="Next screenshot">→</button>
+      </div>
+    </dialog>
+  </body>
+</html>

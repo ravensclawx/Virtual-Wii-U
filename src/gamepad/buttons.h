@@ -1,0 +1,20 @@
+/* The bits of GamepadInput.buttons (gamepad.h). */
+#pragma once
+
+enum {
+    GAMEPAD_BUTTON_A     = 0x8000,
+    GAMEPAD_BUTTON_B     = 0x4000,
+    GAMEPAD_BUTTON_X     = 0x2000,
+    GAMEPAD_BUTTON_Y     = 0x1000,
+    GAMEPAD_BUTTON_LEFT  = 0x0800,
+    GAMEPAD_BUTTON_RIGHT = 0x0400,
+    GAMEPAD_BUTTON_UP    = 0x0200,
+    GAMEPAD_BUTTON_DOWN  = 0x0100,
+    GAMEPAD_BUTTON_ZL    = 0x0080,
+    GAMEPAD_BUTTON_ZR    = 0x0040,
+    GAMEPAD_BUTTON_L     = 0x0020,
+    GAMEPAD_BUTTON_R     = 0x0010,
+    GAMEPAD_BUTTON_PLUS  = 0x0008,
+    GAMEPAD_BUTTON_MINUS = 0x0004,
+    GAMEPAD_BUTTON_HOME  = 0x0002
+};
