@@ -37,19 +37,6 @@ brightness.oninput = () => {
 };
 brightness.oninput();
 
-// Decorative wave on the video title panel.
-for (let n = 0; n < 42; n++) {
-  const line = document.createElementNS("http://www.w3.org/2000/svg", "path");
-  line.setAttribute(
-    "d",
-    `M260 365 C590 ${360 - n * 6} 640 ${-185 + n * 13} 850 ${162 + n * 3} S1100 ${250 - n * 10} 1200 40`,
-  );
-  line.setAttribute("stroke", n % 3 ? "#52eaff" : "#b2fbff");
-  line.setAttribute("fill", "none");
-  line.setAttribute("opacity", 0.48);
-  $(".wave").append(line);
-}
-
 const icons = {
   nand: "M4 6a8 3 0 1 0 16 0a8 3 0 1 0-16 0v12a8 3 0 0 0 16 0V6M4 12a8 3 0 0 0 16 0",
 

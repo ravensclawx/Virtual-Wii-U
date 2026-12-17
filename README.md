@@ -1,6 +1,6 @@
 # Virtual Wii U
 
-[Download for Mac](https://github.com/ravensclawx/Virtual-Wii-U/releases/latest) · [Watch the trailer](https://ravensclawx.github.io/Virtual-Wii-U/#video) · [Screenshots](https://ravensclawx.github.io/Virtual-Wii-U/#gallery)
+[Download for Mac](https://github.com/ravensclawx/Virtual-Wii-U/releases/latest) · [Screenshots](https://ravensclawx.github.io/Virtual-Wii-U/#gallery)
 
 Virtual Wii U emulates the console and GamePad on Apple silicon. Each runs its own firmware and communicates over an emulated Wi-Fi link. Keep both screens in one window or switch to just the TV or GamePad.
 
