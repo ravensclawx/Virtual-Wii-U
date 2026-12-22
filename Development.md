@@ -176,52 +176,10 @@ The installer now assigns each title its UID and TMD group. Existing images reta
 metadata. Test fresh provisioning in a separate data directory. Keep the original NAND
 and its overlay together to preserve saves.
 
-## Scripted sessions (Linux and macOS)
+## Scripted Sessions & Diagnostics
 
-```sh
-export VIRTUAL_WII_U_DATA="$HOME/Virtual Wii U Test"
-tools/headless.sh start
-tools/headless.sh cmd press a 120
-tools/headless.sh shot menu
-tools/headless.sh stop
-```
+Run the program with `--control <name>` and send commands over the named pipe `\\.\pipe\<name>`. See [`src/app/control.h`](src/app/control.h) for supported commands (GamePad taps, button presses, media, amiibo, pairing, screenshots, and power).
 
-The default session folder is `build/headless`. Change it with `VIRTUAL_WII_U_RUN`. Each capture includes the TV, GamePad and video sent by the console. The [control pipe](../src/app/control.h) accepts taps in 854 × 480 coordinates, button presses in milliseconds, motion, media, pairing and power commands. On Windows, run the program with `--control <name>` and write the commands to `\\.\pipe\<name>`.
+`ui_layout_check` and `ui_scaled_check` exercise the Qt dialogs offscreen in a temporary profile; `sector_overlay_check` exercises SLC/SLCCMPT/MLC persistence; `host_pad_check` tests controller bindings against SDL virtual gamepads.
 
-For an amiibo test in System Settings, open amiibo Settings → Register Owner and Nickname,
-then run `tools/headless.sh cmd amiibo "$HOME/My tag.bin"`. Use an absolute path visible to
-the emulator. Save, wait for confirmation and run `tools/headless.sh cmd amiibo off`.
-The tag is updated in a separate `.written` file. The synthetic `amiibo test` command only
-exercises the reader.
-
-To attach a Classic Controller to a paired Wii Remote, use `classic in` or `classic pro`.
-Commands include `classic press a 150`, `classic stick LX LY RX RY` (−1000 to 1000),
-`classic triggers L R` (0 to 1000 on the original model) and `classic out`.
-The extension shares the Wii Remote’s Bluetooth link.
-
-The window takes commands of its own on the same pipe (`src/app/gui/ui_commands.cpp`), to see and drive it where no screenshot tool can (GNOME's are closed to programs over ssh): `uishot FILE` writes the main window, with the view's picture read back from Vulkan, and every other open window to PNG files; `uiopen NAME` runs a menu item (`input`, `audio`, `connection`, `install`, `viewTv`...), `uimenu TITLE FILE` draws a menu, `uiclick`, `uiset NAME VALUE`, `uikey NAME [MS]`, `uipress Ctrl+2`, `uimouse X Y`, `uikeys`, `uirestart [install]`, `uiclose`, `uistate`. To run the window over ssh on the desktop's session: `XDG_RUNTIME_DIR=/run/user/$(id -u) WAYLAND_DISPLAY=wayland-0`.
-
-### Controllers, camera and microphone without the hardware (Linux)
-
-`ui_layout_check` opens the Qt dialogs offscreen in a temporary profile, without a console image or a download. It exercises setup validation, controller assignments, accessory conflicts, volume and camera controls at 13 and 20 pixel font sizes. The `ui_scaled_check` test repeats this at 125% display scaling. Set `VWU_UI_SNAPSHOTS` to an existing output directory to capture the test windows as PNGs. These captures use synthetic settings. The Qt offscreen platform plugin must be installed on the test host.
-
-For high-DPI offscreen tests, give Qt a screen large enough for the desktop. On macOS, Linux and Windows (CLANG64 shell), the following ran the same test at 150% and 200% on a 1600 × 1200 virtual display. Run from the build directory. Use a relative path because Qt separates plugin options at colons.
-
-```sh
-printf '%s\n' '{"screens":[{"name":"Test","width":1600,"height":1200,"logicalDpi":96}]}' > ui-screen.json
-for scale in 1.5 2; do
-    QT_SCALE_FACTOR=$scale ./ui_layout_check -platform offscreen:configfile=ui-screen.json || exit 1
-done
-```
-
-At 200% on Qt's default 800 × 800 virtual display only 400 × 400 logical pixels are available. Forms may need horizontal scrolling at that size. These tests exercise Qt widgets and layout, leaving native desktop compositing, device permissions and physical controllers for on-device testing.
-
-`sector_overlay_check` exercises both sector and NAND persistence. A failed mount of SLC, SLCCMPT or MLC stops boot. If an overlay fails validation, preserve it and the matching base image before investigating or restoring a known good backup.
-
-`host_pad_check` runs the controller code against SDL's virtual gamepads; `host_camera_check` skips itself without a camera. To try the program end to end:
-
-- **A controller:** `tools/uinput_pad.c` makes a uinput device (`/dev/uinput`, for users in the `input` group) with an Xbox 360 pad's identity (USB `045e:028e`), which SDL takes like the real one; it is worked through a FIFO and prints the force feedback (rumble) it is sent.
-- **A camera:** `sudo modprobe v4l2loopback video_nr=42 exclusive_caps=1`, feed it with `ffmpeg -re -f lavfi -i testsrc2=s=1280x720:r=30 -vf format=yuyv422 -f v4l2 /dev/video42`, then `sudo udevadm trigger --action=change --sysname-match=video42` (SDL finds cameras by udev's capabilities, recorded before ffmpeg opened the device). `VWU_CAMERA_BARS=1 build/host_camera_check` checks the picture against three bars (`color=red:s=427x720[a];color=lime:s=426x720[b];color=blue:s=427x720[c];[a][b][c]hstack=3`). `VWU_CAMERA=<part of a name>` picks a camera.
-- **A microphone:** `SDL_AUDIO_DRIVER=disk SDL_AUDIO_DISK_INPUT_FILE=<raw 48 kHz mono S16 file> SDL_AUDIO_DISK_OUTPUT_FILE=<file>` (System Settings, Wii U GamePad, Microphone Test).
-
-Use `--debug-list` to list diagnostics. Pass `--debug NAME` or set `VIRTUAL_WII_U_DEBUG`. The `hitch` switch reports where execution time goes. Keep state dumps and captures private. On Linux use `perf` to profile; on Windows, ETW or VTune.
+Use `--debug-list` to list diagnostic switches. Pass `--debug NAME` or set `VIRTUAL_WII_U_DEBUG`. The `hitch` switch reports where execution time goes. On Windows, use ETW or VTune for profiling.

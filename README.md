@@ -101,12 +101,13 @@ Plug in a game controller at any time; it drives the emulated controller in use 
 
 The sticks are analog. Rumble comes back to the controller, and a controller with motion sensors moves the GamePad and the Wii Remote. Each emulated controller can be given its own host controller (`Input.<controller>.device` in `settings.ini`, the controller's SDL GUID), so two people can play the GamePad and a Pro Controller at once; bindings are `Input.<controller>.pad`.
 
-The control pipe takes the commands in [control.h](src/app/control.h): GamePad touches and buttons, controllers, discs, SD cards, USB drives, power, screenshots and `quit`. On Linux and macOS the pipe is a FIFO at the path you give. On Windows it is the named pipe `\\.\pipe\<name>`.
+The control pipe takes the commands in [control.h](src/app/control.h): GamePad touches and buttons, controllers, discs, SD cards, USB drives, power, screenshots and `quit`. On Windows it is the named pipe `\\.\pipe\<name>`.
 
-On macOS the default data folder and settings live in `~/Library/Application Support/Virtual Wii U`. The default data folder is `~/.local/share/virtual-wii-u` on Linux and `%LOCALAPPDATA%\Virtual Wii U` on Windows. Settings are kept in `settings.ini`, in `~/.config/virtual-wii-u` or `%APPDATA%\Virtual Wii U`.
+The default data folder is `%LOCALAPPDATA%\Virtual Wii U`, and settings are stored in `%APPDATA%\Virtual Wii U\settings.ini`.
 
-## Development
+## Development & Contributing
 
-Read the [emulation rules](PHILOSOPHY.md) and the [codebase map](ARCHITECTURE.md). The project models hardware interfaces and runs the guest software unchanged.
+- [Build & test guide (Windows)](Development.md)
+- [USB Wi-Fi adapter compatibility & testing guide](docs/ADAPTERS.md)
 
 Virtual Wii U is licensed under [GPL v3 or later](LICENSE). This independent project is unaffiliated with Nintendo.

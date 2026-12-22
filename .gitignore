@@ -43,9 +43,6 @@ dumps/
 *.ppm
 *.pgm
 *.png
-!/resources/AppIcon.png
-!/resources/VirtualWiiU.png
-!/resources/AppIcon-512.png
 *.trace
 *.dump
 *.ubo
@@ -67,3 +64,17 @@ keys.txt
 # Packaged builds and approved documentation images
 *.AppImage
 !/docs/media/*.png
+
+# Internal notes and dev-only scripts (excluded from public repo)
+/PHILOSOPHY.md
+/ARCHITECTURE.md
+/tools/verify_macos.py
+/tools/uinput_pad.c
+/tools/headless.sh
+/tools/default_title.py
+/tools/extension_cipher.py
+/tools/frame_stats.py
+/tools/gx2_surface_scan.py
+/tools/mip_layout_check.py
+/tools/rpl.py
+/tools/statedump.py
