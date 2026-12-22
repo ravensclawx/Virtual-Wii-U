@@ -8,6 +8,9 @@
 #include "app/audio.h"
 #include "app/frontend.h"
 #include "app/gui/design.h"
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include "app/gui/keys.h"
 #include "app/gui/real_gamepad.h"
 #include "app/prefs.h"
@@ -78,20 +81,11 @@ public:
         setAcceptDrops(true);
         BuildMenus();
 
-        // The stage: the view of the screens on the stage's colour.
-        auto* stage = new QWidget(this);
-        stage->setAutoFillBackground(true);
-        QPalette pal = stage->palette();
-        pal.setColor(QPalette::Window, StageColour());
-        stage->setPalette(pal);
-        auto* layout = new QVBoxLayout(stage);
-        layout->setContentsMargins(0, 0, 0, 0);
-        container_ = QWidget::createWindowContainer(ui.window->View(), stage);
+        container_ = QWidget::createWindowContainer(ui.window->View(), this);
         container_->setObjectName("view");
         container_->setMinimumSize(320, 180);
         container_->setFocusPolicy(Qt::StrongFocus);
-        layout->addWidget(container_);
-        setCentralWidget(stage);
+        setCentralWidget(container_);
         ui.window->SetFullScreenHook([this](bool on) { SetFullScreen(on); });
 
         // The first size: 85% of the screen at most, shaped to the screens.
@@ -166,6 +160,15 @@ protected:
     void showEvent(QShowEvent* e) override {
         QMainWindow::showEvent(e);
         ApplyDarkTitleBar(this);
+#ifdef _WIN32
+        if (HWND hwnd = reinterpret_cast<HWND>(winId())) {
+            LONG_PTR style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+            if (!(style & WS_CLIPCHILDREN)) {
+                SetWindowLongPtrW(hwnd, GWL_STYLE, style | WS_CLIPCHILDREN);
+                SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+            }
+        }
+#endif
     }
 
     void closeEvent(QCloseEvent* e) override {

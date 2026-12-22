@@ -31,7 +31,7 @@ QString Str(const std::string& s) { return QString::fromStdString(s); }
 
 // A settings window: a form beside the main window.
 QDialog* MakeWindow(const char* name, const QString& title, Form* form) {
-    auto* w = new QDialog(MainWindow(), Qt::Dialog | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
+    auto* w = new QDialog(nullptr, Qt::Window | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
     w->setObjectName(name);
     w->setWindowTitle(title);
     w->setAttribute(Qt::WA_DeleteOnClose, false);
@@ -39,6 +39,9 @@ QDialog* MakeWindow(const char* name, const QString& title, Form* form) {
     l->setContentsMargins(0, 0, 0, 0);
     l->addWidget(ScrollBody(form));
     FitDialog(w);
+    if (QWidget* mw = MainWindow()) {
+        w->move(mw->frameGeometry().center() - w->rect().center());
+    }
     ApplyDarkTitleBar(w);
     return w;
 }

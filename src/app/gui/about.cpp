@@ -23,7 +23,7 @@ void DropAbout() { delete g_about; g_about = nullptr; }
 
 void ShowAbout() {
     if (!g_about) {
-        g_about = new QDialog(gui::MainWindow(), Qt::Dialog | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
+        g_about = new QDialog(nullptr, Qt::Window | Qt::WindowTitleHint | Qt::WindowCloseButtonHint);
         g_about->setObjectName("aboutWindow");
         g_about->setWindowTitle("About Virtual Wii U");
         auto* l = new QVBoxLayout(g_about);
@@ -44,6 +44,8 @@ void ShowAbout() {
         note->setAlignment(Qt::AlignCenter);
         l->addWidget(note);
         g_about->setMinimumWidth(340);
+        g_about->adjustSize();
+        if (QWidget* mw = gui::MainWindow()) g_about->move(mw->frameGeometry().center() - g_about->rect().center());
     }
     g_about->show();
     gui::ApplyDarkTitleBar(g_about);

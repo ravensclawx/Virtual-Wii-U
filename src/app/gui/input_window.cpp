@@ -121,7 +121,7 @@ public:
 
 class InputWindow final : public QDialog {
 public:
-    explicit InputWindow(Ui& ui) : QDialog(MainWindow(), Qt::Dialog | Qt::WindowTitleHint | Qt::WindowCloseButtonHint), ui_(ui) {
+    explicit InputWindow(Ui& ui) : QDialog(nullptr, Qt::Window | Qt::WindowTitleHint | Qt::WindowCloseButtonHint), ui_(ui) {
         setObjectName("inputWindow");
         setWindowTitle("Input");
         auto* root = new QVBoxLayout(this);
@@ -239,7 +239,10 @@ public:
             Rebuild();
         }
         Refresh();
-        if (!testAttribute(Qt::WA_Resized)) FitDialog(this);
+        if (!testAttribute(Qt::WA_Resized)) {
+            FitDialog(this);
+            if (QWidget* mw = MainWindow()) move(mw->frameGeometry().center() - rect().center());
+        }
         ApplyDarkTitleBar(this);
         show();
         raise();

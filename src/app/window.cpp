@@ -494,7 +494,7 @@ bool Window::Impl::InitSurface() {
     auto create = reinterpret_cast<PFN_vkCreateWin32SurfaceKHR>(vkGetInstanceProcAddr(vk->instance, "vkCreateWin32SurfaceKHR"));
     if (!create || create(vk->instance, &wci, nullptr, &surface) != VK_SUCCESS) surface = VK_NULL_HANDLE;
 #endif
-    if (!surface) { std::fprintf(stderr, "[WINDOW] no Vulkan surface for the view\n"); failed = true; return false; }
+    if (!surface) { std::fprintf(stderr, "[WINDOW] no Vulkan surface for the view yet\n"); return false; }
     VkBool32 supported = VK_FALSE;
     vkGetPhysicalDeviceSurfaceSupportKHR(vk->physical, vk->queueFamily, surface, &supported);
     if (!supported) { std::fprintf(stderr, "[WINDOW] the Vulkan device cannot show this window\n"); failed = true; return false; }
@@ -634,6 +634,10 @@ bool Window::Impl::MakeSwapchain() {
 
 void Window::Impl::DropSwapchain() {
     if (!vk) return;
+    {
+        std::lock_guard lock(vk->queueLock);
+        vkDeviceWaitIdle(vk->device);
+    }
     for (VkImageView v : views) vkDestroyImageView(vk->device, v, nullptr);
     for (VkSemaphore s : rendered) vkDestroySemaphore(vk->device, s, nullptr);
     views.clear();
@@ -660,7 +664,12 @@ void Window::Impl::Draw() {
         if (!MakeSwapchain()) return;
         r = vkAcquireNextImageKHR(d, swapchain, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &index);
     }
-    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) return;
+    if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
+        std::fprintf(stderr, "[WINDOW] vkAcquireNextImageKHR failed: %d\n", int(r));
+        if (r == VK_ERROR_SURFACE_LOST_KHR) { DropSwapchain(); surface = VK_NULL_HANDLE; }
+        rebuild = true;
+        return;
+    }
     if (r == VK_SUBOPTIMAL_KHR) rebuild = true;
     vkResetFences(d, 1, &f.done);
     fresh.store(false);
@@ -913,6 +922,11 @@ void Window::Impl::Draw() {
         r = vkQueuePresentKHR(vk->queue, &pi);
     }
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) rebuild = true;
+    else if (r != VK_SUCCESS) {
+        std::fprintf(stderr, "[WINDOW] vkQueuePresentKHR failed: %d\n", int(r));
+        if (r == VK_ERROR_SURFACE_LOST_KHR) { DropSwapchain(); surface = VK_NULL_HANDLE; }
+        rebuild = true;
+    }
     if (grabbing) {
         vkWaitForFences(d, 1, &f.done, VK_TRUE, UINT64_MAX);
         void* bytes = nullptr;
