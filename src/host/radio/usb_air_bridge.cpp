@@ -325,21 +325,31 @@ void UsbAirBridge::CalibrateTsf() {
     const auto start = steady_clock::now();
     const uint64_t hwTsf = radio_->ReadTsfUs();
     const auto end = steady_clock::now();
-    if (hwTsf != 0 && end - start < milliseconds(15)) {
-        // RTL8822BU reads high/low/high. The low word is sampled near the
-        // midpoint, several milliseconds before the final response on USB passthrough.
-        const auto midpoint = start + (end - start) / 2;
-        const int64_t sampleOff = int64_t(hwTsf) - duration_cast<microseconds>(midpoint.time_since_epoch()).count();
-        if (!tsfCalibrated_.load(std::memory_order_acquire)) {
-            tsfOffsetUs_.store(sampleOff, std::memory_order_release);
-            tsfCalibrated_.store(true, std::memory_order_release);
-        } else {
-            const int64_t curOff = tsfOffsetUs_.load(std::memory_order_relaxed);
-            const int64_t diff = sampleOff - curOff;
-            // Smooth out ~100-300 us USB control-read jitter; snap immediately only if > 5 ms off
-            const int64_t nextOff = (diff > 5000 || diff < -5000) ? sampleOff : (curOff + diff / 8);
-            tsfOffsetUs_.store(nextOff, std::memory_order_release);
-        }
+    if (hwTsf == 0 || end - start >= milliseconds(15)) return;
+    // The RTL8822BU hardware TSF counter is frozen while SoftAP is DOWN (e.g. during cold boot
+    // or fresh console setup before DRH brings the 5 GHz link up). Never calibrate against a
+    // stationary TSF, or EstimatedTsfUs() clamps flat and stalls the scheduler at 1% speed.
+    if (lastHwTsfUs_ == 0 || hwTsf <= lastHwTsfUs_) {
+        lastHwTsfUs_ = hwTsf;
+        tsfCalibrated_.store(false, std::memory_order_release);
+        lastEstTsfUs_.store(0, std::memory_order_relaxed);
+        return;
+    }
+    lastHwTsfUs_ = hwTsf;
+    // RTL8822BU reads high/low/high. The low word is sampled near the
+    // midpoint, several milliseconds before the final response on USB passthrough.
+    const auto midpoint = start + (end - start) / 2;
+    const int64_t sampleOff = int64_t(hwTsf) - duration_cast<microseconds>(midpoint.time_since_epoch()).count();
+    if (!tsfCalibrated_.load(std::memory_order_acquire)) {
+        tsfOffsetUs_.store(sampleOff, std::memory_order_release);
+        lastEstTsfUs_.store(hwTsf, std::memory_order_relaxed);
+        tsfCalibrated_.store(true, std::memory_order_release);
+    } else {
+        const int64_t curOff = tsfOffsetUs_.load(std::memory_order_relaxed);
+        const int64_t diff = sampleOff - curOff;
+        // Smooth out ~100-300 us USB control-read jitter; snap immediately only if > 5 ms off
+        const int64_t nextOff = (diff > 5000 || diff < -5000) ? sampleOff : (curOff + diff / 8);
+        tsfOffsetUs_.store(nextOff, std::memory_order_release);
     }
 }
 

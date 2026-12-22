@@ -38,8 +38,11 @@ Latte::Latte(Bus& bus)
             const char* where = debug::Value("bt.port"); // "<controller>:<port>", for experiments
             int c = 1, p = 0; // the Bluetooth driver runs the controller at 0x0D060000 itself
             if (where && std::strlen(where) >= 3) { c = (where[0] - '0') & 3; p = (where[2] - '0') & 1; }
+            btOhciController_ = c;
+            btOhciPort_ = p;
             if (!debug::Value("bt.off")) ohci_[c].Attach(p, &bt_);
             bt_.trace = bt_.trace || debug::Value("bt.trace") != nullptr;
+            btPassthrough_.trace = bt_.trace;
             bt_.wake = [this] { std::printf("[BT] a paired controller calls: the module asks the power controller\n"); smc_.Event(0x04); };
             bt_.Add(&remote_);
             bt_.Add(&proController_);
@@ -108,6 +111,23 @@ bool Latte::LoadSEEPROM(const std::string& seepromPath) {
     return true;
 }
 
+bool Latte::EnableBluetoothPassthrough(uint16_t vid, uint16_t pid, const std::string& memoryFile) {
+    Hold g(*this);
+    if (debug::Value("bt.off")) return false;
+    std::string err;
+    if (!btPassthrough_.Open(vid, pid, memoryFile, err)) {
+        std::printf("[BT-USB] Could not open USB Bluetooth adapter (%04X:%04X): %s — falling back to built-in Bluetooth\n",
+                    vid, pid, err.c_str());
+        btPassthroughActive_ = false;
+        ohci_[btOhciController_].Attach(btOhciPort_, &bt_);
+        return false;
+    }
+    btPassthroughActive_ = true;
+    ohci_[btOhciController_].Attach(btOhciPort_, &btPassthrough_);
+    btPassthrough_.trace = btPassthrough_.trace || debug::Value("bt.trace") != nullptr;
+    return true;
+}
+
 // The SATA block's interrupt line into Latte's second bank for the ARM (bit 6).
 void Latte::SataInterrupt() {
     if ((sataInt_ | (ahci_.Interrupt() ? 8u : 0u)) & sataIntMask_) intsrLatteArm_ |= (1u << 6);
@@ -149,8 +169,12 @@ void Latte::Tick(uint32_t cycles) {
     if (alarm) {
         intsrArm_ |= (1u << 0); // IRQ 0 = Timer alarm
     }
-    bt_.SetStandalone(gpio_.DrivenLow(27));
-    for (btTime_ += cycles ? cycles : 1; btTime_ >= 1898u; btTime_ -= 1898u) bt_.Millisecond(); // 1898 timer periods a millisecond
+    if (btPassthroughActive_) {
+        for (btTime_ += cycles ? cycles : 1; btTime_ >= 1898u; btTime_ -= 1898u) btPassthrough_.Millisecond();
+    } else {
+        bt_.SetStandalone(gpio_.DrivenLow(27));
+        for (btTime_ += cycles ? cycles : 1; btTime_ >= 1898u; btTime_ -= 1898u) bt_.Millisecond(); // 1898 timer periods a millisecond
+    }
     // The disc slot. A disc going in: the drive's signal to the SATA block (bit 0), and to the power controller.
     if ((slotPoll_ += cycles) >= 200000u) {
         slotPoll_ = 0;

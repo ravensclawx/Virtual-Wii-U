@@ -5,6 +5,7 @@
 #include "app/camera.h"
 #include "app/gui/design.h"
 #include "app/gui/real_gamepad.h"
+#include "console/bluetooth_passthrough.h"
 #include "app/gui/dialogs.h"
 #include "app/ui.h"
 #include <QComboBox>
@@ -141,7 +142,7 @@ public:
         form->Row("Windows Driver", setup_);
         auto* timer = new QTimer(setup_);
         QObject::connect(timer, &QTimer::timeout, setup_, [this] {
-            if (window_->isVisible() && !adapters_->view()->isVisible()) Refresh();
+            if (window_->isVisible() && !adapters_->view()->isVisible() && !btAdapters_->view()->isVisible()) Refresh();
         });
         timer->start(2000);
         QObject::connect(setup_, &QPushButton::clicked, adapters_, [this] {
@@ -166,6 +167,32 @@ public:
                 ToggleRealGamePad(ui_, window_);
             } else if (wantReal) {
                 ApplySettings(ui_);
+            }
+            Refresh();
+        });
+        form->Section("Bluetooth");
+        btAdapters_ = Popup("btAdapters", {});
+        form->Row("Connection", btAdapters_);
+#ifdef _WIN32
+        btSetup_ = new QPushButton("Set Up Adapter…");
+        btSetup_->setObjectName("manageBtAdapter");
+        form->Row("Windows Driver", btSetup_);
+        QObject::connect(btSetup_, &QPushButton::clicked, btAdapters_, [this] {
+            const uint32_t vp = btAdapters_->currentData().isNull() ? 0u : btAdapters_->currentData().toUInt();
+            PrepareWindowsBluetoothAdapter(window_, vp, true);
+            Refresh();
+        });
+#endif
+        form->Footer("Select a dedicated USB Bluetooth adapter to pair real Wii Remotes and Wii U Pro Controllers. "
+                     "Switching modes restarts the console.");
+        QObject::connect(btAdapters_, &QComboBox::activated, btAdapters_, [this] {
+            if (refreshing_ || ui_.restart) return;
+            const QVariant data = btAdapters_->currentData();
+            const bool wantPassthrough = !data.isNull();
+            const bool isPassthrough = ui_.settings.bluetooth == BluetoothMode::UsbPassthrough;
+            const uint32_t vp = wantPassthrough ? data.toUInt() : 0u;
+            if (wantPassthrough != isPassthrough || (wantPassthrough && vp != ui_.settings.usbBtVidPid)) {
+                SwitchBluetoothMode(ui_, window_, wantPassthrough, vp);
             }
             Refresh();
         });
@@ -223,15 +250,77 @@ public:
         }
         adapters_->setCurrentIndex(select);
         adapters_->setEnabled(!ui_.restart);
+
+        // ---- Bluetooth section
+        const bool isBtPass = ui_.settings.bluetooth == BluetoothMode::UsbPassthrough;
+        const uint32_t savedBt = ui_.settings.usbBtVidPid;
+        btAdapters_->clear();
+        btAdapters_->addItem("Built-in (Emulated)", QVariant());
+        int btSelect = 0;
+#ifdef _WIN32
+        std::vector<winadapter::BtDevice> btDevs;
+        winadapter::VisitBluetooth([&](const auto& d, auto, auto&) {
+            btDevs.push_back(d);
+            return true;
+        });
+        // Show dedicated/external USB Bluetooth dongles before the active system Bluetooth radio.
+        std::stable_sort(btDevs.begin(), btDevs.end(), [](const auto& a, const auto& b) {
+            return !a.activeSystemBth && b.activeSystemBth;
+        });
+        for (const auto& d : btDevs) {
+            const uint32_t vp = (uint32_t(d.vid) << 16) | d.pid;
+            QString label = QString::fromWCharArray(d.name);
+            if (d.activeSystemBth) label += " (System)";
+            btAdapters_->addItem(label, vp);
+            if (isBtPass && (savedBt == 0 || savedBt == vp) && btSelect == 0)
+                btSelect = btAdapters_->count() - 1;
+        }
+        if (isBtPass && btSelect == 0) {
+            btAdapters_->addItem("USB Bluetooth (Not Connected)", savedBt);
+            btSelect = btAdapters_->count() - 1;
+        }
+        btAdapters_->setCurrentIndex(btSelect);
+        btAdapters_->setEnabled(!ui_.restart);
+
+        const uint32_t targetVp = btAdapters_->currentData().isNull() ? 0u : btAdapters_->currentData().toUInt();
+        const winadapter::BtDevice* targetBt = nullptr;
+        for (const auto& d : btDevs) {
+            const uint32_t vp = (uint32_t(d.vid) << 16) | d.pid;
+            if ((targetVp && vp == targetVp) || (!targetVp && !d.activeSystemBth)) {
+                targetBt = &d;
+                break;
+            }
+        }
+        if (!targetBt && !btDevs.empty()) targetBt = &btDevs.front();
+        btSetup_->setEnabled(targetBt != nullptr && !isBtPass);
+        btSetup_->setText(isBtPass ? "In Use" :
+                          (targetBt && targetBt->winusb) ? "Restore Previous Driver…" : "Set Up Adapter…");
+        btSetup_->setToolTip(isBtPass ? "Switch to Built-in (Emulated) to change the driver." : "");
+#else
+        for (const auto& a : console::BtPassthrough::ListAdapters()) {
+            const uint32_t vp = (uint32_t(a.vid) << 16) | a.pid;
+            btAdapters_->addItem(Str(a.displayName), vp);
+            if (isBtPass && (savedBt == 0 || savedBt == vp) && btSelect == 0)
+                btSelect = btAdapters_->count() - 1;
+        }
+        if (isBtPass && btSelect == 0) {
+            btAdapters_->addItem("USB Bluetooth (Not Connected)", savedBt);
+            btSelect = btAdapters_->count() - 1;
+        }
+        btAdapters_->setCurrentIndex(btSelect);
+        btAdapters_->setEnabled(!ui_.restart);
+#endif
         refreshing_ = false;
     }
     QDialog* window_;
 private:
 #ifdef _WIN32
     QPushButton* setup_;
+    QPushButton* btSetup_;
 #endif
     Ui& ui_;
     QComboBox* adapters_;
+    QComboBox* btAdapters_;
     Switch* customNetwork_ = nullptr;
     bool refreshing_ = false;
 };

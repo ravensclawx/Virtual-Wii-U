@@ -23,6 +23,7 @@ const Switch kSwitches[] = {
     { "audio.tv.wav", "=FILE: write what the console's TV output plays there (six channels; two-channel sound in the first two)" },
     { "boot.pm", "=HEX: the power-on flags the boot chain hands to IOSU (experiments)" },
     { "bt.off", "no Bluetooth module on the bus" },
+    { "bt.passthrough", "pass through a host USB Bluetooth adapter on OHCI" },
     { "bt.port", "=C:P: the USB controller and port the Bluetooth module is on (experiments)" },
     { "bt.trace", "the Bluetooth module: commands, events and data" },
     { "drh.ain", "the DRH's sound input" },

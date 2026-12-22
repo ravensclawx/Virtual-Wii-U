@@ -269,7 +269,12 @@ struct PowerCycle {
             !mount("mlc.bin", &Bus::LoadMLC)) return End::Failed;
         bus.HW().Restore(kept);
         bus.HW().SetTvSurround(cfg.tvSurround || debug::On("tv.surround"));
-    bus.HW().SetCustomNetwork(cfg.customNetwork);
+        bus.HW().SetCustomNetwork(cfg.customNetwork);
+        if (cfg.bluetooth == BluetoothMode::UsbPassthrough || debug::On("bt.passthrough")) {
+            const uint16_t btVid = uint16_t(cfg.usbBtVidPid >> 16);
+            const uint16_t btPid = uint16_t(cfg.usbBtVidPid & 0xFFFFu);
+            bus.HW().EnableBluetoothPassthrough(btVid, btPid, consoleDir + "/bt_passthrough_memory.bin");
+        }
         if (cause == PowerCause::Reset) bus.GiveRam(std::move(KeptRam()));
         uint32_t entry = 0;
         if (!StarbuckBootChain(bus, entry, cause, &kept.bootInfo)) return End::Failed;

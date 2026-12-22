@@ -8,12 +8,15 @@
 namespace app {
 
 using console::GamepadMode;
+using console::BluetoothMode;
 
 struct Settings {
     GamepadMode gamepad = GamepadMode::BuiltIn;
     std::string airAddress = "127.0.0.1";         // GamepadMode::External
     int airPort = 50320;
     uint32_t usbWifiLocation = 0;                 // GamepadMode::UsbWifi (0 = automatic)
+    BluetoothMode bluetooth = BluetoothMode::BuiltIn;
+    uint32_t usbBtVidPid = 0;                     // BluetoothMode::UsbPassthrough: (vid << 16) | pid (0 = auto)
     float tvVolume = 1.0f;
     int padVolume = 0xc0;                         // the GamePad's volume slider, 0..255 (gamepad::SetVolume)
     int speakers = 0;                             // which loudspeaker is heard: 0 both, 1 the television's, 2 the GamePad's

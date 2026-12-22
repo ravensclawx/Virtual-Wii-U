@@ -19,9 +19,11 @@ void StopWatchingRealGamePadAdapters();
 // The toolbar's and the GamePad menu's switch: after the person confirms, the console and the built-in GamePad
 // turn off (saving), and the program starts again with the other GamePad.
 void ToggleRealGamePad(Ui& ui, QWidget* parent);
+void SwitchBluetoothMode(Ui& ui, QWidget* parent, bool passthrough, uint32_t vidPid);
 
 #ifdef _WIN32
 bool PrepareWindowsAdapter(QWidget* parent, uint32_t location, bool manage);
+bool PrepareWindowsBluetoothAdapter(QWidget* parent, uint32_t vidPid, bool manage);
 #endif
 
 }

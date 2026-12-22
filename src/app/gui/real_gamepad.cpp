@@ -3,6 +3,7 @@
 #include "app/gui/design.h"
 #include "app/prefs.h"
 #include "app/ui.h"
+#include "console/bluetooth_passthrough.h"
 #include "host/radio/usb_air_bridge.h"
 #include <QApplication>
 #include <QCheckBox>
@@ -120,6 +121,48 @@ void ToggleRealGamePad(Ui& ui, QWidget* parent) {
     if (box.clickedButton() != restart) return;
     if (dontAsk->isChecked()) prefs::Set(kSkipConfirm, "1");
     SwitchGamePad(ui);
+}
+
+void SwitchBluetoothMode(Ui& ui, QWidget* parent, bool passthrough, uint32_t vidPid) {
+    if (ui.restart || ui.frontend->quit.load() || ui.frontend->turnOff.load()) return;
+#ifdef _WIN32
+    if (passthrough) {
+        if (!PrepareWindowsBluetoothAdapter(parent, vidPid, false)) return;
+    }
+#endif
+    QString name;
+    if (passthrough) {
+        const auto adapters = console::BtPassthrough::ListAdapters();
+        const uint16_t vid = uint16_t(vidPid >> 16), pid = uint16_t(vidPid & 0xFFFFu);
+        auto it = std::find_if(adapters.begin(), adapters.end(), [&](const auto& a) {
+            return !vidPid || (a.vid == vid && a.pid == pid);
+        });
+        if (it == adapters.end()) {
+            QMessageBox::warning(parent, "USB Bluetooth Adapter",
+                "Could not open the selected USB Bluetooth adapter. Make sure its Windows driver is set up in Settings → Network.");
+            return;
+        }
+        name = QString::fromStdString(it->displayName);
+        vidPid = (uint32_t(it->vid) << 16) | it->pid;
+    }
+
+    QMessageBox box(parent);
+    box.setWindowTitle(passthrough ? "Use USB Bluetooth Adapter" : "Use Built-in Bluetooth");
+    box.setText(passthrough ? "Use USB Bluetooth Adapter?" : "Use Built-in Bluetooth?");
+    box.setInformativeText(passthrough
+        ? QString("The console will restart and pass “%1” directly to the Wii U for real Wii Remotes and Pro Controllers. Unsaved progress will be lost.").arg(name)
+        : QString("The console will restart and use the built-in emulated Bluetooth module. Unsaved progress will be lost."));
+    QPushButton* restart = box.addButton("Restart", QMessageBox::AcceptRole);
+    box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(restart);
+    box.exec();
+    if (box.clickedButton() != restart) return;
+
+    ui.settings.bluetooth = passthrough ? BluetoothMode::UsbPassthrough : BluetoothMode::BuiltIn;
+    if (passthrough) ui.settings.usbBtVidPid = vidPid;
+    ui.settings.Save();
+    ui.restart = true;
+    ui.frontend->turnOff.store(true);
 }
 
 }

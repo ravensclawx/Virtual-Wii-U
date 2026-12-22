@@ -296,12 +296,21 @@ protected:
             break;
 #else
         case QEvent::Expose:
+            a.Measure();
+            a.fresh.store(true);
+            if (isExposed()) a.Draw();
+            break;
         case QEvent::Resize:
-            a.rebuild = true;
+        case QEvent::DevicePixelRatioChange: {
+            const double dpr = devicePixelRatio();
+            const uint32_t pw = uint32_t(std::lround(width() * dpr));
+            const uint32_t ph = uint32_t(std::lround(height() * dpr));
+            if (pw != a.extent.width || ph != a.extent.height) a.rebuild = true;
             a.Measure();
             a.fresh.store(true);
             if (isExposed()) a.Draw();      // at once, so a resize never shows a stretched or empty frame
             break;
+        }
 #endif
         case QEvent::PlatformSurface:
             if (static_cast<QPlatformSurfaceEvent*>(e)->surfaceEventType() == QPlatformSurfaceEvent::SurfaceAboutToBeDestroyed) {
@@ -647,7 +656,10 @@ void Window::Impl::Draw() {
     vkWaitForFences(d, 1, &f.done, VK_TRUE, UINT64_MAX);
     uint32_t index = 0;
     VkResult r = vkAcquireNextImageKHR(d, swapchain, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &index);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR) { rebuild = true; return; }
+    if (r == VK_ERROR_OUT_OF_DATE_KHR) {
+        if (!MakeSwapchain()) return;
+        r = vkAcquireNextImageKHR(d, swapchain, UINT64_MAX, f.acquired, VK_NULL_HANDLE, &index);
+    }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) return;
     if (r == VK_SUBOPTIMAL_KHR) rebuild = true;
     vkResetFences(d, 1, &f.done);

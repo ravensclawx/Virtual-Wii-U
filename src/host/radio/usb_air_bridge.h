@@ -117,6 +117,7 @@ private:
     std::atomic<bool> tsfCalibrated_{false};
     std::atomic<int64_t> tsfOffsetUs_{0};
     std::atomic<uint64_t> lastEstTsfUs_{0};
+    uint64_t lastHwTsfUs_{0};
     std::atomic<bool> guestTsfAnchored_{false};
     std::atomic<int64_t> guestTsfOffsetUs_{0};
 };

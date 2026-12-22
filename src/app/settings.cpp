@@ -16,6 +16,8 @@ Settings Settings::Load() {
     s.airAddress = Get("AirAddress").value_or("127.0.0.1");
     s.airPort = std::clamp(GetInt("AirPort", 50320), 1, 65535);
     s.usbWifiLocation = uint32_t(GetInt("UsbWifiLocation", 0));
+    s.bluetooth = BluetoothMode(std::clamp(GetInt("BluetoothMode", 0), 0, 1));
+    s.usbBtVidPid = uint32_t(GetInt("UsbBtDevice", 0));
     s.tvVolume = std::clamp(GetFloat("TvVolume", 1.0f), 0.0f, 1.0f);
     s.padVolume = std::clamp(GetInt("PadVolume", 0xc0), 0, 255);
     s.speakers = std::clamp(GetInt("Speakers", 0), 0, 3);
@@ -41,6 +43,8 @@ void Settings::Save() const {
     Set("AirAddress", airAddress);
     Set("AirPort", std::to_string(airPort));
     Set("UsbWifiLocation", std::to_string(usbWifiLocation));
+    Set("BluetoothMode", std::to_string(int(bluetooth)));
+    Set("UsbBtDevice", std::to_string(usbBtVidPid));
     Set("TvVolume", std::to_string(tvVolume));
     Set("PadVolume", std::to_string(padVolume));
     Set("Speakers", std::to_string(speakers));

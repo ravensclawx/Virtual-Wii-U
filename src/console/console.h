@@ -17,6 +17,7 @@ class Starbuck;
 class Console;
 
 enum class GamepadMode { BuiltIn = 0, External = 1, None = 2, UsbWifi = 3 };
+enum class BluetoothMode { BuiltIn = 0, UsbPassthrough = 1 };
 
 struct Config {
     std::string root;                 // the folder that holds system/console and system/gamepad
@@ -24,6 +25,8 @@ struct Config {
     std::string airAddress = "127.0.0.1";   // External: where the access point's end of the air listens (UDP)
     int airPort = 50320;
     uint32_t usbWifiLocation = 0;     // UsbWifi: USB location id (0 = auto-pick first supported adapter)
+    BluetoothMode bluetooth = BluetoothMode::BuiltIn;
+    uint32_t usbBtVidPid = 0;         // UsbPassthrough: (vid << 16) | pid (0 = auto-pick first openable BT adapter)
     double padOnAfter = 2.0;          // BuiltIn: the GamePad is switched on this many seconds after the console
     bool tvSurround = false;          // the television says (EDID) that it takes six-channel sound
     bool customNetwork = false;       // redirect online services to local Virtual Nintendo Network (127.0.0.1)

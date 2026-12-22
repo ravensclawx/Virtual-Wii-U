@@ -1,4 +1,5 @@
 #include "app/gui/real_gamepad.h"
+#include "console/bluetooth_passthrough.h"
 #include "host/radio/usb_air_bridge.h"
 #include "host/radio/usb_transport.h"
 #include "host/radio/windows_adapter.h"
@@ -134,6 +135,114 @@ bool PrepareWindowsAdapter(QWidget* parent, uint32_t location, bool manage) {
         wait.exec(QEventLoop::ExcludeUserInputEvents);
     } while (elapsed.elapsed() < 5000);
     QMessageBox::warning(parent, title, "The adapter isn’t responding. Close any other app using it, unplug it and plug it back in, then try again.");
+    return false;
+}
+
+bool PrepareWindowsBluetoothAdapter(QWidget* parent, uint32_t vidPid, bool manage) {
+    constexpr auto btTitle = "USB Bluetooth Adapter";
+    const uint16_t wantVid = uint16_t(vidPid >> 16);
+    const uint16_t wantPid = uint16_t(vidPid & 0xFFFFu);
+
+    auto probeReady = [&](uint16_t v, uint16_t p) -> bool {
+        for (const auto& a : console::BtPassthrough::ListAdapters()) {
+            if ((!v && !p) || (a.vid == v && a.pid == p)) return true;
+        }
+        return false;
+    };
+    if (!manage && probeReady(wantVid, wantPid)) return true;
+
+    std::vector<winadapter::BtDevice> devices;
+    winadapter::VisitBluetooth([&](const auto& d, auto, auto&) {
+        if (!vidPid || (d.vid == wantVid && d.pid == wantPid)) devices.push_back(d);
+        return true;
+    });
+    // If auto-selecting and multiple BT adapters exist, prefer dedicated (non-system) USB dongles.
+    if (!vidPid && devices.size() > 1) {
+        std::vector<winadapter::BtDevice> dedicated;
+        for (const auto& d : devices) if (!d.activeSystemBth) dedicated.push_back(d);
+        if (!dedicated.empty()) devices = std::move(dedicated);
+    }
+    if (devices.empty()) {
+        QMessageBox::information(parent, btTitle,
+            "Connect a USB Bluetooth adapter to pair real Wii Remotes and Pro Controllers.");
+        return false;
+    }
+    const auto& device = devices.front();
+    const bool restore = device.winusb && manage;
+    if (!device.winusb || restore) {
+        QMessageBox confirm(parent);
+        confirm.setWindowTitle(btTitle);
+        const QString devName = QString::fromWCharArray(device.name);
+        confirm.setText(QString(restore ? "Restore the previous driver for %1?"
+                                        : "Set up %1 for Virtual Wii U?").arg(devName));
+        QString info = restore
+            ? "Windows will restore the previous Bluetooth driver saved for this adapter."
+            : "Windows will bind this USB Bluetooth adapter to WinUSB so Virtual Wii U can talk directly to real Wii Remotes. Approve the Windows administrator prompt to continue.";
+        if (!restore && device.activeSystemBth) {
+            info += "\n\nWarning: This adapter is currently active as your PC’s Windows Bluetooth radio. Use a dedicated external USB Bluetooth dongle if you want to keep Windows Bluetooth working.";
+        }
+        confirm.setInformativeText(info);
+        auto* action = confirm.addButton(restore ? "Restore Driver" : "Set Up Adapter", QMessageBox::AcceptRole);
+        confirm.setDefaultButton(confirm.addButton(QMessageBox::Cancel));
+        confirm.exec();
+        if (confirm.clickedButton() != action) return false;
+
+        const auto path = QDir::toNativeSeparators(QCoreApplication::applicationDirPath() + "/GamePadAdapter.exe").toStdWString();
+        const QString id = QString::fromWCharArray(device.id);
+        if (id.contains('"')) return false;
+        const auto args = QString("%1 \"%2\"").arg(restore ? "bt-restore" : "bt-setup", id).toStdWString();
+        SHELLEXECUTEINFOW launch{};
+        launch.cbSize = sizeof(launch);
+        launch.hwnd = reinterpret_cast<HWND>(parent->winId());
+        launch.fMask = SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+        launch.lpVerb = L"runas";
+        launch.lpFile = path.c_str();
+        launch.lpParameters = args.c_str();
+        launch.nShow = SW_SHOWNORMAL;
+        DWORD code = ERROR_SUCCESS;
+        if (!ShellExecuteExW(&launch)) {
+            code = GetLastError();
+        } else if (!launch.hProcess) {
+            code = ERROR_INVALID_HANDLE;
+        } else {
+            QProgressDialog progress(restore ? "Restoring the previous driver…" : "Setting up the USB Bluetooth adapter…",
+                                     QString(), 0, 0, parent);
+            progress.setWindowTitle(btTitle);
+            progress.setWindowFlags(Qt::Dialog | Qt::CustomizeWindowHint | Qt::WindowTitleHint);
+            progress.setMinimumDuration(0);
+            QTimer poll;
+            QObject::connect(&poll, &QTimer::timeout, &progress, [&] {
+                if (WaitForSingleObject(launch.hProcess, 0) != WAIT_TIMEOUT) progress.accept();
+            });
+            poll.start(100);
+            progress.exec();
+            if (WaitForSingleObject(launch.hProcess, 0) == WAIT_TIMEOUT) code = ERROR_IO_PENDING;
+            else if (!GetExitCodeProcess(launch.hProcess, &code)) code = GetLastError();
+            CloseHandle(launch.hProcess);
+        }
+        if (code == ERROR_CANCELLED) return false;
+        if (code) {
+            QMessageBox::warning(parent, btTitle, Failure(code));
+            return false;
+        }
+        if (restore) {
+            QMessageBox::information(parent, btTitle, "Windows restored the previous Bluetooth driver.");
+            return false;
+        }
+    }
+
+    QElapsedTimer elapsed;
+    elapsed.start();
+    do {
+        if (probeReady(device.vid, device.pid)) {
+            if (manage) QMessageBox::information(parent, btTitle, "Adapter ready. Select it under Bluetooth → Connection to use it.");
+            return true;
+        }
+        QEventLoop wait;
+        QTimer::singleShot(200, &wait, &QEventLoop::quit);
+        wait.exec(QEventLoop::ExcludeUserInputEvents);
+    } while (elapsed.elapsed() < 5000);
+    QMessageBox::warning(parent, btTitle, "The Bluetooth adapter isn’t responding. Unplug it and plug it back in, then try again.");
     return false;
 }
 }

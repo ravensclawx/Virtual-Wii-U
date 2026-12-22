@@ -17,6 +17,7 @@
 #include "console/latte/ehci.h"
 #include "console/latte/ohci.h"
 #include "console/bluetooth.h"
+#include "console/bluetooth_passthrough.h"
 #include "console/sd_card.h"
 #include "console/usb_drive.h"
 #include "console/usb_keyboard.h"
@@ -154,7 +155,8 @@ public:
     bool ResetAsked() const { return resetAsked_.load(std::memory_order_relaxed); }
     // The GamePad host chip (DRH): Nintendo's firmware file and the file its flash chip's contents are kept in.
     bool PowerDrh(const std::string& firmware, const std::string& flash);
-    void PressSync() { Hold g(*this); bt_.PressSync(); }
+    void PressSync() { Hold g(*this); if (btPassthroughActive_) btPassthrough_.PressSync(); else bt_.PressSync(); }
+    bool EnableBluetoothPassthrough(uint16_t vid, uint16_t pid, const std::string& memoryFile);
     // The console's POWER button, pressed while it runs: the power controller reports it (console/smc.h).
     void PressPower();
     // EJECT is seen by the power controller and, by assumption, works the drive itself.
@@ -298,6 +300,9 @@ private:
     uint32_t drhGen_ = 0;
     Ohci ohci_[4];        // 0x0D050000, 0x0D060000, 0x0D130000, 0x0D150000
     BtModule bt_;
+    BtPassthrough btPassthrough_;
+    bool btPassthroughActive_ = false;
+    int btOhciController_ = 1, btOhciPort_ = 0;
     remote::WiiRemote proController_{remote::Kind::Pro};
     remote::WiiRemote remote_;              // a Wii Remote in range of the module's radio
     static int OhciIndex(uint32_t paddr) {

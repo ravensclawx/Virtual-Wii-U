@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Virtual Wii U — Hardware-Level Wii U Emulator for Windows</title>
-  <meta name="description" content="Virtual Wii U emulates the Wii U console and GamePad on Windows 10 and 11 with x86-64 JIT translation, Vulkan 1.3 rendering, and real 5 GHz USB Wi-Fi GamePad support.">
+  <meta name="description" content="Virtual Wii U emulates the Wii U console and GamePad on Windows 10 and 11 with x86-64 JIT translation, Vulkan 1.3 rendering, real 5 GHz USB Wi-Fi GamePad support, and USB Bluetooth passthrough for real Wii Remotes.">
   <meta name="color-scheme" content="dark light">
   <meta name="theme-color" content="#0d0f13" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f5f7fa" media="(prefers-color-scheme: light)">
@@ -17,7 +17,7 @@
     <div class="wrap nav-inner">
       <a class="brand" href="#">
         <span class="brand-name">Virtual Wii U</span>
-        <span class="badge">2.0.0 · Windows</span>
+        <span class="badge">2.1.0 · Windows</span>
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="#features">Features</a>
@@ -40,15 +40,15 @@
           <h1>Emulate the hardware.<br>Run the system untouched.</h1>
           <p class="lead">
             Virtual Wii U emulates both the Wii U console and its GamePad on Windows.
-            Every processor runs unmodified system firmware, talking over a virtual 5 GHz link —
-            or directly to a real physical GamePad over USB Wi-Fi.
+            Every processor runs unmodified system firmware — pair a real physical GamePad over 5 GHz USB Wi-Fi
+            and real Wii Remotes (speakers, rumble, Nunchuk, everything) over USB Bluetooth passthrough.
           </p>
           <div class="hero-cta">
-            <a class="btn btn-primary btn-lg" href="https://github.com/ravensclawx/Virtual-Wii-U/releases/download/v2.0.0/Virtual-Wii-U-2.0.0-Windows-x86_64.zip">
+            <a class="btn btn-primary btn-lg" href="https://github.com/ravensclawx/Virtual-Wii-U/releases/download/v2.1.0/Virtual-Wii-U-2.1.0-Windows-x86_64.zip">
               <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-              Download v2.0.0 for Windows
+              Download v2.1.0 for Windows
             </a>
-            <a class="btn btn-secondary btn-lg" href="https://github.com/ravensclawx/Virtual-Wii-U/releases/tag/v2.0.0" target="_blank" rel="noopener">Release Notes</a>
+            <a class="btn btn-secondary btn-lg" href="https://github.com/ravensclawx/Virtual-Wii-U/releases/tag/v2.1.0" target="_blank" rel="noopener">Release Notes</a>
           </div>
           <ul class="req-strip" aria-label="System requirements">
             <li>Windows 10 / 11 (64-bit)</li>
@@ -107,8 +107,8 @@
             <p>Pair an actual physical Wii U GamePad using a supported 5 GHz USB Wi-Fi adapter. Built-in one-click WinUSB driver setup right inside <strong>Settings → Network</strong>.</p>
           </article>
           <article class="card">
-            <h3>Controllers, Motion &amp; amiibo</h3>
-            <p>Use Xbox, PlayStation, Switch, or generic controllers via SDL3 with rumble and motion sensors. Supports GamePad, Pro Controller, Wii Remote, Nunchuk, Classic Controller, and NTAG215 amiibo dumps.</p>
+            <h3>Real Wii Remotes via USB Bluetooth</h3>
+            <p>Pass a dedicated USB Bluetooth adapter straight to the Wii U in <strong>Settings → Network</strong>. Real Wii Remotes, Nunchuks, speakers, rumble, and Wii U Pro Controllers all just work — driven by the console’s own untouched Bluetooth stack. Also supports Xbox, PlayStation, Switch controllers &amp; NTAG215 amiibo.</p>
           </article>
           <article class="card">
             <h3>Live Camera &amp; Microphone</h3>
@@ -190,7 +190,7 @@
           <div class="step">
             <span class="step-num">1</span>
             <h3>Extract the ZIP</h3>
-            <p>Unzip <code>Virtual-Wii-U-2.0.0-Windows-x86_64.zip</code> anywhere and open <code>Virtual Wii U.exe</code>. Keep <code>GamePadAdapter.exe</code> beside it. The binary is unsigned, so Windows SmartScreen may ask the first time.</p>
+            <p>Unzip <code>Virtual-Wii-U-2.1.0-Windows-x86_64.zip</code> anywhere and open <code>Virtual Wii U.exe</code>. Keep <code>GamePadAdapter.exe</code> beside it. The binary is unsigned, so Windows SmartScreen may ask the first time.</p>
           </div>
           <div class="step">
             <span class="step-num">2</span>
@@ -199,8 +199,8 @@
           </div>
           <div class="step">
             <span class="step-num">3</span>
-            <h3>Power On &amp; Play</h3>
-            <p>Press <code>Ctrl+P</code> to power on the console, drop a <code>.wud</code> or <code>.wux</code> disc image onto the window (with its <code>.key</code> beside it), and configure controllers in <strong>Settings → Input</strong>.</p>
+            <h3>Auto-Boot &amp; Play</h3>
+            <p>Both the console and GamePad auto-boot on launch. Drop a <code>.wud</code> or <code>.wux</code> disc image onto the window (with its <code>.key</code> beside it), configure controllers in <strong>Settings → Input</strong>, or pair real hardware in <strong>Settings → Network</strong>.</p>
           </div>
         </div>
 
@@ -209,8 +209,8 @@
             <span>Verify your download (PowerShell SHA-256)</span>
             <button class="btn btn-ghost btn-sm" id="copyHash" type="button">Copy command</button>
           </div>
-          <pre><code id="hashCmd">Get-FileHash .\Virtual-Wii-U-2.0.0-Windows-x86_64.zip -Algorithm SHA256</code></pre>
-          <p class="hash-line">Expected SHA-256: <code id="expectedHash">d4f407370a0f2b892e79ed00873883c51d962e1fe48d003731afcc679be4a63f</code></p>
+          <pre><code id="hashCmd">Get-FileHash .\Virtual-Wii-U-2.1.0-Windows-x86_64.zip -Algorithm SHA256</code></pre>
+          <p class="hash-line">Expected SHA-256: <code id="expectedHash">a1c64db7cf517738221b30729dcd1f31d1a52ca474eefacb5462e380e9eb046c</code></p>
         </div>
       </div>
     </section>
@@ -219,17 +219,17 @@
       <div class="wrap">
         <div class="section-head">
           <h2>Current Status &amp; Known Limitations</h2>
-          <p>Virtual Wii U 2.0.0 is an early hardware-level release focused on Windows 10 and 11.</p>
+          <p>Virtual Wii U 2.1.0 is an early hardware-level release focused on Windows 10 and 11.</p>
         </div>
         <div class="status-grid">
           <div class="status-card">
             <h3>What works well</h3>
             <ul>
-              <li>Full Wii U Menu boot on both screens at full speed on modern Vulkan GPUs</li>
+              <li>Full Wii U Menu auto-boot on both screens at full speed on modern Vulkan GPUs</li>
+              <li>Real Wii Remotes, Nunchuks, speakers, rumble &amp; Pro Controllers over USB Bluetooth passthrough</li>
+              <li>Real physical GamePad pairing on Windows via 5 GHz RTL8822BU USB Wi-Fi</li>
               <li>Retail disc images (<code>.wud</code>, <code>.wux</code>) with persistent shader cache</li>
-              <li>Xbox, PlayStation, Switch, and generic controllers with rumble &amp; motion</li>
-              <li>Hot-swappable USB webcams, selectable microphones, and NTAG215 amiibo</li>
-              <li>Real physical GamePad pairing on Windows via RTL8822BU USB Wi-Fi</li>
+              <li>Xbox, PlayStation, Switch, and generic controllers, hot-swappable USB webcams, selectable microphones &amp; NTAG215 amiibo</li>
             </ul>
           </div>
           <div class="status-card">
@@ -249,7 +249,7 @@
   <footer class="footer">
     <div class="wrap footer-inner">
       <div>
-        <strong>Virtual Wii U</strong> · Version 2.0.0 (Windows x86-64)
+        <strong>Virtual Wii U</strong> · Version 2.1.0 (Windows x86-64)
         <p class="legal">Unaffiliated with Nintendo. Wii U, GamePad, and amiibo are trademarks of their respective owners. System software, keys, and games are never distributed.</p>
       </div>
       <div class="footer-links">

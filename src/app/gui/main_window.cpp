@@ -165,7 +165,7 @@ public:
 protected:
     void showEvent(QShowEvent* e) override {
         QMainWindow::showEvent(e);
-        ApplyDarkTitleBar(this, true);
+        ApplyDarkTitleBar(this);
     }
 
     void closeEvent(QCloseEvent* e) override {
@@ -176,7 +176,9 @@ protected:
     }
 
     void changeEvent(QEvent* e) override {
-        if (e->type() == QEvent::WindowStateChange) {
+        if (e->type() == QEvent::PaletteChange || e->type() == QEvent::ApplicationPaletteChange) {
+            ApplyDarkTitleBar(this);
+        } else if (e->type() == QEvent::WindowStateChange) {
             const bool fs = isFullScreen();
             menuBar()->setVisible(!fs);
             ui_.window->FullScreenChanged(fs);

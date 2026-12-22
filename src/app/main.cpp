@@ -88,6 +88,8 @@ void ApplySettings(app::MachineConfig& cfg, const app::Settings& s) {
     cfg.airAddress = s.airAddress;
     cfg.airPort = s.airPort;
     cfg.usbWifiLocation = s.usbWifiLocation;
+    cfg.bluetooth = s.bluetooth;
+    cfg.usbBtVidPid = s.usbBtVidPid;
     cfg.tvSurround = s.tvSurround;
     cfg.customNetwork = s.customNetwork;
 }
@@ -162,8 +164,9 @@ int RunWindowed(MachineThread& m, app::Settings settings, std::string folder, in
     ui.dataFolder = folder;
     m.cfg.root = folder;
     ApplySettings(m.cfg, ui.settings);
-    // A successful setup goes straight to the console and GamePad first-boot flow.
-    m.cfg.startInStandby = !needsSetup;
+    // Auto-boot both the console and built-in GamePad immediately on launch (normal start and fresh setup).
+    m.cfg.startInStandby = false;
+    m.cfg.padOnAfter = 0.0;
     m.cfg.window = &window;
     m.cfg.audio = &audio;
     // The SD card and the USB drive that were in when the program was last used are in again. (A headless
@@ -177,17 +180,13 @@ int RunWindowed(MachineThread& m, app::Settings settings, std::string folder, in
 
     double nextStatus = 0;
     bool stopping = false;
-    // Quitting, closing the window or switching GamePads turns the console off as its POWER button does: its own
-    // software shuts down and turns the GamePad (built-in or real) off over the air. Once the console is off the
-    // machine stops and saves. A console that does not go off in 20 s is stopped as it is.
-    double offBy = 0, offAt = 0;
-    auto turnOff = [&] {
+    // Closing the window, File -> Exit, or restarting for a mode switch stops the machine immediately
+    // (unwinding cleanly so overlays flush). Console -> Power (Ctrl+P) still sends the real Wii U
+    // POWER button for a graceful console shutdown.
+    auto stopNow = [&] {
         stopping = true;
-        if (!m.fe.consoleOn.load()) { m.fe.quit.store(true); return; }   // already in stand-by
-        std::printf("[APP] turning the console off before quitting\n");
         m.fe.paused.store(false);
-        m.fe.consolePower.fetch_add(1);
-        offBy = app::HostSeconds() + 20;
+        m.fe.quit.store(true);
     };
     QTimer tick;
     tick.setInterval(4);
@@ -198,17 +197,8 @@ int RunWindowed(MachineThread& m, app::Settings settings, std::string folder, in
         window.SetFocused(focus && (focus == window.View() || (app::gui::MainWindow() && focus == app::gui::MainWindow()->windowHandle())));
         window.Tick();
         const bool close = std::exchange(ui.closeRequested, false);
-        if ((close || g_stop.load() || m.fe.turnOff.exchange(false)) && !stopping) turnOff();
+        if ((close || g_stop.load() || m.fe.turnOff.exchange(false)) && !stopping) stopNow();
         if (m.fe.quit.load()) stopping = true;
-        if (offBy && !m.fe.quit.load()) {
-            const double now = app::HostSeconds();
-            // A moment in stand-by first, for the GamePad's last words on the air.
-            if (!m.fe.consoleOn.load() && !offAt) offAt = now + 1.0;
-            if ((offAt && now >= offAt) || now >= offBy) {
-                if (now >= offBy && !offAt) std::printf("[APP] the console did not turn off in time: stopping it as it is\n");
-                m.fe.quit.store(true);
-            }
-        }
         if (g_dump.exchange(false)) m.fe.dumpState.store(true);
         if (!stopping) {
             if (window.TakeConsoleSync()) m.fe.consoleSync.fetch_add(1);

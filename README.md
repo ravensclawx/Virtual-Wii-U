@@ -1,6 +1,6 @@
 # Virtual Wii U
 
-**Version 2.0.0** · [Website](https://ravensclawx.github.io/Virtual-Wii-U/) · [Setup](#set-up-your-wii-u) · [Wi-Fi Adapters](docs/ADAPTERS.md) · [Build & Test](Development.md) · [Releases](https://github.com/ravensclawx/Virtual-Wii-U/releases)
+**Version 2.1.0** · [Website](https://ravensclawx.github.io/Virtual-Wii-U/) · [Setup](#set-up-your-wii-u) · [Wi-Fi Adapters](docs/ADAPTERS.md) · [Build & Test](Development.md) · [Releases](https://github.com/ravensclawx/Virtual-Wii-U/releases)
 
 Virtual Wii U emulates the Wii U console and GamePad on Windows 10 and 11 (x86-64). The two devices run their own firmware and communicate over an emulated Wi-Fi link. Use both screens together, switch between them, or connect a supported physical GamePad.
 
@@ -30,7 +30,8 @@ Verify your download against its SHA-256 file using `Get-FileHash` in PowerShell
 - **amiibo.** In System Settings → amiibo Settings, choose Register Owner and Nickname. Use GamePad → Scan amiibo to present your own raw NTAG215 dump. After saving, wait for the on-screen confirmation before choosing Remove amiibo. Changes go into a sibling file ending in `.written`. Keep it with the original.
 - **Wii mode is experimental.** The Mac headless build reaches the Wii Menu, edits Miis, opens the Electronic Manual, displays the Wii Shop Channel’s unavailable-service notice and returns to the Wii U Menu. Rendering remains incomplete. The drive takes Wii disc images (`.iso`) and the Wii Menu reads them, but no Wii game has been run yet. Wii mode needs a separate vWii Espresso Ancast key in addition to the vWii common key.
 - **Camera and microphone.** The GamePad's camera and microphone use your computer's own.
-- **Real GamePad.** A supported 5 GHz USB Wi-Fi adapter (RTL8822BU) can connect a real GamePad.
+- **Real GamePad.** A supported 5 GHz USB Wi-Fi adapter (RTL8822BU) can connect a real physical GamePad.
+- **Real Wii Remotes & Pro Controllers (USB Bluetooth Passthrough).** Pass a dedicated USB Bluetooth adapter directly to the Wii U in **Settings → Network → Bluetooth**. Real Wii Remotes (including speaker, rumble, Nunchuk, MotionPlus, and persistent pairing) and Wii U Pro Controllers work natively through the console's own untouched Bluetooth stack.
 
 ## Not yet tried or not done
 
@@ -85,7 +86,7 @@ During first-time pairing, select **Console → Press Sync**, then **GamePad →
 
 For disc images, keep the corresponding 16-byte key or its 32-digit hexadecimal representation beside the image as `game.key` or with the same base name and a `.key` extension. Use copies of SD and USB images when testing writes.
 
-The console starts in standby: press **Ctrl+P** (its POWER button). Every action is in the menus; their shortcuts:
+The console and built-in GamePad auto-boot on launch; press **Ctrl+P** to power off gracefully into standby (or wake back up). Closing the window exits immediately. Every action is in the menus; their shortcuts:
 
 | Keys | |
 | --- | --- |
