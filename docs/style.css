@@ -1,4 +1,5 @@
 :root {
+  color-scheme: dark light;
   --bg: #0d0f13;
   --bg-alt: #12151b;
   --card: rgba(255, 255, 255, 0.035);
@@ -368,4 +369,94 @@ th { color: var(--muted); font-weight: 600; font-size: 0.82rem; text-transform: 
 @media (max-width: 900px) {
   .hero-grid, .cards, .steps, .status-grid { grid-template-columns: 1fr; }
   .nav-links { display: none; }
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --bg: #f5f7fa;
+    --bg-alt: #eef2f7;
+    --card: #ffffff;
+    --card-border: rgba(15, 23, 42, 0.1);
+    --text: #111827;
+    --muted: #4b5563;
+    --accent: #0067c0;
+    --accent-hover: #005a9e;
+    --ok: #047857;
+  }
+
+  .bg-glow {
+    background: radial-gradient(60% 60% at 50% 0%, rgba(0, 103, 192, 0.1), transparent 75%);
+  }
+
+  code {
+    background: rgba(15, 23, 42, 0.06);
+    border-color: rgba(15, 23, 42, 0.09);
+  }
+
+  .nav {
+    background: rgba(245, 247, 250, 0.86);
+  }
+
+  .badge {
+    background: rgba(15, 23, 42, 0.05);
+  }
+
+  .btn-primary {
+    color: #ffffff;
+  }
+
+  .btn-secondary {
+    background: #ffffff;
+    border-color: rgba(15, 23, 42, 0.14);
+    color: var(--text);
+  }
+  .btn-secondary:hover {
+    background: #f1f5f9;
+  }
+
+  .btn-ghost:hover {
+    background: rgba(15, 23, 42, 0.06);
+  }
+
+  .card, .step, .table-wrap, .callout-box, .verify-box, .status-card {
+    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+  }
+
+  .win-frame {
+    border-color: rgba(15, 23, 42, 0.18);
+    box-shadow: 0 22px 50px rgba(15, 23, 42, 0.22);
+  }
+
+  .preview-switch {
+    background: rgba(15, 23, 42, 0.06);
+  }
+  .seg.active {
+    background: #ffffff;
+    border-color: rgba(15, 23, 42, 0.12);
+    color: var(--text);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+  }
+
+  .pill-ok {
+    background: rgba(4, 120, 87, 0.1);
+    color: #047857;
+    border-color: rgba(4, 120, 87, 0.25);
+  }
+  .pill-info {
+    background: rgba(0, 103, 192, 0.1);
+    color: #005a9e;
+    border-color: rgba(0, 103, 192, 0.24);
+  }
+
+  .step-num {
+    background: rgba(0, 103, 192, 0.12);
+  }
+
+  .verify-box pre {
+    background: #f1f5f9;
+    border-color: rgba(15, 23, 42, 0.1);
+  }
+  .verify-box pre code {
+    color: #0f172a;
+  }
 }
