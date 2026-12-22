@@ -66,5 +66,4 @@ keys.txt
 
 # Packaged builds and approved documentation images
 *.AppImage
-!/docs/Controllers.png
-!/docs/Setup.png
+!/docs/media/*.png
