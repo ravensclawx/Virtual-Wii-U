@@ -6,6 +6,11 @@ Virtual Wii U emulates the Wii U console and GamePad on Windows 10 and 11 (x86-6
 
 Version 2 uses a Qt 6 interface and Vulkan 1.3 renderer. Releases target Windows only; macOS and Linux platform code remains in the repository for reference (the last full cross-platform snapshot is tagged `cross-platform-final`).
 
+<p align="center">
+  <img src="docs/media/tv-menu.png" alt="Wii U Menu on the TV screen" width="58%" />
+  <img src="docs/media/gamepad-menu.png" alt="Wii U Menu on the GamePad screen" width="39%" />
+</p>
+
 ## Installation
 
 Check the release notes for the available download. Back up your data folder before trying a new build. For a separate test console, launch the executable with `--data <empty folder>`. Settings may still be shared.
