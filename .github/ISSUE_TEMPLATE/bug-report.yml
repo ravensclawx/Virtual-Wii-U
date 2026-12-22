@@ -1,0 +1,28 @@
+name: Bug Report
+description: Report a crash, rendering glitch, or other issue in Virtual Wii U for Windows.
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Virtual Wii U Version
+      placeholder: e.g. 2.0.0
+    validations:
+      required: true
+
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU & Windows Version
+      placeholder: e.g. NVIDIA RTX 4070 / Windows 11 24H2
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Steps to reproduce the issue and what you expected to happen.
+    validations:
+      required: true

@@ -1,0 +1,72 @@
+name: Wi-Fi Adapter Test Report
+description: Report a 5 GHz USB Wi-Fi adapter test for Real GamePad support on Windows.
+title: "[Wi-Fi Adapter] "
+labels: ["wifi-adapter"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping expand Real GamePad support on Windows!
+        Run the read-only USB probe script in PowerShell (no personal info is collected):
+        ```powershell
+        irm https://raw.githubusercontent.com/ravensclawx/Virtual-Wii-U/main/tools/probe-wifi-adapter.ps1 | iex
+        ```
+        Then paste the output below.
+
+  - type: input
+    id: adapter
+    attributes:
+      label: Adapter Brand & Model
+      description: Exact brand, model, and hardware revision if printed on the dongle/box.
+      placeholder: e.g. TP-Link Archer T3U v1, ASUS USB-AC55 B1, NETGEAR A6150
+    validations:
+      required: true
+
+  - type: input
+    id: vidpid
+    attributes:
+      label: USB VID:PID
+      description: From the probe script output (4-digit hex vendor and product ID).
+      placeholder: e.g. 2357:012D
+    validations:
+      required: true
+
+  - type: dropdown
+    id: result
+    attributes:
+      label: Test Result
+      options:
+        - Works — paired and streamed with a real Wii U GamePad
+        - Detected — WinUSB driver installed, but pairing/streaming failed
+        - Not detected by Virtual Wii U (RTL8822BU variant — needs VID:PID added)
+        - Different chipset — requesting driver support (e.g. MT7612U, RTL8812AU)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Windows Version
+      options:
+        - Windows 11 (x64)
+        - Windows 10 (x64)
+    validations:
+      required: true
+
+  - type: textarea
+    id: probe
+    attributes:
+      label: USB Probe Output
+      description: Paste the Markdown table printed by probe-wifi-adapter.ps1.
+      placeholder: |
+        ### Virtual Wii U — USB Wi-Fi Adapter Probe
+        - **OS:** Microsoft Windows 11 ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional Notes
+      description: Anything else observed during driver setup, pairing, video/audio quality, or disconnects.
+      placeholder: Optional details about range, latency, or errors seen in Settings → Network.

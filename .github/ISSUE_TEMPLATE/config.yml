@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: USB Wi-Fi Adapter Compatibility & Testing Guide
+    url: https://github.com/ravensclawx/Virtual-Wii-U/blob/main/docs/ADAPTERS.md
+    about: Check supported RTL8822BU adapters and how to test yours in 60 seconds.
+  - name: Latest Windows Releases
+    url: https://github.com/ravensclawx/Virtual-Wii-U/releases
+    about: Download the latest portable Windows x86-64 release.
