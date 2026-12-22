@@ -21,7 +21,7 @@
       </a>
       <nav class="nav-links" aria-label="Primary">
         <a href="#features">Features</a>
-        <a href="#gamepad">Real GamePad</a>
+        <a href="#hardware">Real Hardware</a>
         <a href="#quickstart">Quick Start</a>
         <a href="#status">Status</a>
       </nav>
@@ -104,15 +104,27 @@
           </article>
           <article class="card">
             <h3>Real GamePad over 5 GHz Wi-Fi</h3>
-            <p>Pair an actual physical Wii U GamePad using a supported 5 GHz USB Wi-Fi adapter. Built-in one-click WinUSB driver setup right inside <strong>Settings → Network</strong>.</p>
+            <p>Pair an actual physical Wii U GamePad using a dedicated 5 GHz USB Wi-Fi adapter. Built-in one-click WinUSB driver setup right inside <strong>Settings → Network</strong>.</p>
           </article>
           <article class="card">
             <h3>Real Wii Remotes via USB Bluetooth</h3>
-            <p>Pass a dedicated USB Bluetooth adapter straight to the Wii U in <strong>Settings → Network</strong>. Real Wii Remotes, Nunchuks, speakers, rumble, and Wii U Pro Controllers all just work — driven by the console’s own untouched Bluetooth stack. Also supports Xbox, PlayStation, Switch controllers &amp; NTAG215 amiibo.</p>
+            <p>Pass a dedicated USB Bluetooth dongle straight to the Wii U’s untouched Bluetooth stack in <strong>Settings → Network</strong>. Real Wii Remotes — speakers, rumble, Nunchuk, MotionPlus &amp; Pro Controllers — all just work.</p>
+          </article>
+          <article class="card">
+            <h3>PC Controllers, Motion &amp; Rumble</h3>
+            <p>Plug in Xbox, PlayStation, Switch, or generic controllers via SDL3 to drive the GamePad, Pro Controller, or Wii Remote with full rumble, gyro motion sensors, and Nunchuk / Classic Controller modes.</p>
+          </article>
+          <article class="card">
+            <h3>Built-in amiibo Support</h3>
+            <p>Scan and write your own raw NTAG215 amiibo dumps from <strong>GamePad → Scan amiibo</strong>. Tag updates save non-destructively to a sibling <code>.written</code> file beside your original dump.</p>
           </article>
           <article class="card">
             <h3>Live Camera &amp; Microphone</h3>
-            <p>Pick any Windows webcam or microphone in <strong>Settings → Camera &amp; Mic</strong> with instant hot-swap support — no restart required, plus independent TV and GamePad audio controls.</p>
+            <p>Pick any Windows webcam or microphone in <strong>Settings → Camera &amp; Mic</strong> with instant hot-swap support — no restart required — plus independent TV and GamePad audio controls.</p>
+          </article>
+          <article class="card">
+            <h3>Auto-Boot &amp; Native Windows UI</h3>
+            <p>Console and GamePad auto-boot together on launch, closing the window exits immediately, and the Windows 11 interface automatically follows your system’s Light &amp; Dark mode.</p>
           </article>
           <article class="card">
             <h3>Experimental Wii Mode</h3>
@@ -122,11 +134,11 @@
       </div>
     </section>
 
-    <section class="section section-alt" id="gamepad">
+    <section class="section section-alt" id="hardware">
       <div class="wrap">
         <div class="section-head">
-          <h2>Real GamePad on Windows</h2>
-          <p>Plug in a dedicated 5 GHz RTL8822BU USB Wi-Fi adapter, keep your internet on your main network card, and select your adapter in <strong>Settings → Network</strong>.</p>
+          <h2>Real Wii U Hardware on Windows</h2>
+          <p>Use a dedicated 5 GHz RTL8822BU USB Wi-Fi adapter for a real GamePad, and a dedicated USB Bluetooth dongle for real Wii Remotes &amp; Pro Controllers — both configured in <strong>Settings → Network</strong> while your PC’s main Wi-Fi and Bluetooth stay untouched.</p>
         </div>
         <div class="table-wrap">
           <table>
@@ -162,6 +174,18 @@
                 <td>Linksys WUSB6400M, D-Link DWA-181/182, Edimax, TRENDnet, Realtek</td>
                 <td>10 additional IDs</td>
                 <td>See <code>src/host/radio/rtw8822bu_ids.h</code> for the full list.</td>
+              </tr>
+              <tr>
+                <td><span class="pill pill-ok">Verified</span></td>
+                <td>ASUS USB-BT600 (RTL8761CU · Bluetooth)</td>
+                <td><code>0B05:1D70</code></td>
+                <td>USB Bluetooth passthrough for real Wii Remotes (speakers, rumble, Nunchuk) &amp; Pro Controllers.</td>
+              </tr>
+              <tr>
+                <td><span class="pill pill-info">Any HCI Dongle</span></td>
+                <td>Standard USB Bluetooth HCI Adapters (Class <code>E0/01/01</code>)</td>
+                <td>Any VID:PID</td>
+                <td>Dedicated external USB Bluetooth dongles work via <strong>Settings → Network → Bluetooth</strong>.</td>
               </tr>
             </tbody>
           </table>
