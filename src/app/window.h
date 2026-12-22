@@ -63,9 +63,6 @@ public:
     int TakeVolumeSteps() { return controls_.TakeVolumeSteps(); }
 
     void SetViewMode(ViewMode mode);     // which screens are shown
-    // The on-screen display over the picture: a line of figures (frames a second, speed), and notices (shaders
-    // compiled, pipelines built, host::osd::Notify).
-    void SetOsd(bool statistics, bool notices);
     ViewMode GetViewMode() const;
     // The height the view needs at `width` to show the screens of `mode` with its margins (both in points).
     static double FitHeight(ViewMode mode, double width);

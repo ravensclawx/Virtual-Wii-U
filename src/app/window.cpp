@@ -10,7 +10,6 @@
 #include "console/usb_keyboard.h"
 #include "gamepad/buttons.h"
 #include "host/gpu/vk_context.h"
-#include "host/osd.h"
 #include "remote/wii_remote.h"
 #include <QCoreApplication>
 #include <QDragEnterEvent>
@@ -117,8 +116,6 @@ constexpr uint32_t kTexW = 1280, kTexH = 720;     // the largest screen
 constexpr double kMargin = 12, kGap = 12, kRadius = 12;
 constexpr float kStage[3] = {0.075f, 0.078f, 0.086f};
 constexpr int kFrames = 2;
-constexpr uint32_t kOsdW = 1024, kOsdH = 384;      // the on-screen display's texture, in pixels
-constexpr VkDeviceSize kOsdAt = VkDeviceSize(kTexW) * kTexH * 4 * 2;   // its place in the staging buffer
 
 struct Rect { double x = 0, y = 0, w = 0, h = 0; };
 struct Layout { Rect tv, pad; };
@@ -194,7 +191,6 @@ struct Window::Impl {
         VkFence done = VK_NULL_HANDLE;
         VkSemaphore acquired = VK_NULL_HANDLE;
         Texture screens[2];              // television, GamePad
-        Texture osd;                     // the on-screen display (kOsdW x kOsdH)
         VkBuffer staging = VK_NULL_HANDLE;
         VkDeviceMemory stagingMemory = VK_NULL_HANDLE;
         uint8_t* mapped = nullptr;
@@ -232,23 +228,6 @@ struct Window::Impl {
     // A read-back of the next frame (Grab).
     bool grab = false;
     QImage* grabbed = nullptr;
-
-    // The on-screen display: a statistics line and notices, painted by Qt into a picture that is drawn over the
-    // first screen shown. Main thread only.
-    struct OsdNote {
-        QString text;
-        std::chrono::steady_clock::time_point until;
-    };
-    bool osdStats = false, osdNotices = true;
-    std::vector<OsdNote> osdNotes;
-    uint32_t osdShaders = 0, osdPipelines = 0;           // the counters as last seen
-    uint32_t osdShaderRun = 0, osdPipelineRun = 0;       // counted since the notice came up
-    std::chrono::steady_clock::time_point osdShaderUntil{}, osdPipelineUntil{};
-    QString osdText;                                     // what the picture shows
-    QImage osdImage;                                     // RGBA, premultiplied; null when there is nothing to show
-    uint64_t osdSerial = 0;
-    float osdOpacity = 1;
-    void UpdateOsd();
 
     bool InitDevice();
     bool InitSurface();
@@ -408,17 +387,17 @@ bool Window::Impl::InitDevice() {
         vkCreateFence(d, &fci, nullptr, &f.done);
         VkSemaphoreCreateInfo sei{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
         vkCreateSemaphore(d, &sei, nullptr, &f.acquired);
-        const VkDeviceSize bytes = kOsdAt + VkDeviceSize(kOsdW) * kOsdH * 4;
+        const VkDeviceSize bytes = VkDeviceSize(kTexW) * kTexH * 4 * 2;
         if (!vk->MakeBuffer(bytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                             VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, f.staging, f.stagingMemory))
             return false;
         vkMapMemory(d, f.stagingMemory, 0, bytes, 0, reinterpret_cast<void**>(&f.mapped));
-        for (Texture* tp : {&f.screens[0], &f.screens[1], &f.osd}) {
+        for (Texture* tp : {&f.screens[0], &f.screens[1]}) {
             Texture& t = *tp;
             VkImageCreateInfo ici{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
             ici.imageType = VK_IMAGE_TYPE_2D;
             ici.format = VK_FORMAT_R8G8B8A8_UNORM;
-            ici.extent = tp == &f.osd ? VkExtent3D{kOsdW, kOsdH, 1} : VkExtent3D{kTexW, kTexH, 1};
+            ici.extent = VkExtent3D{kTexW, kTexH, 1};
             ici.mipLevels = ici.arrayLayers = 1;
             ici.samples = VK_SAMPLE_COUNT_1_BIT;
             ici.tiling = VK_IMAGE_TILING_OPTIMAL;
@@ -445,7 +424,7 @@ bool Window::Impl::InitDevice() {
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         vkBeginCommandBuffer(cmd, &bi);
         for (Frame& f : frames)
-            for (Texture* tp : {&f.screens[0], &f.screens[1], &f.osd}) {
+            for (Texture* tp : {&f.screens[0], &f.screens[1]}) {
                 Texture& t = *tp;
                 VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
                 b.dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT;
@@ -708,16 +687,6 @@ void Window::Impl::Draw() {
         }
     }
 
-    // The on-screen display's picture, when this frame's texture has another.
-    const bool osdShown = !osdImage.isNull();
-    const uint32_t osdW = osdShown ? uint32_t(osdImage.width()) : 0, osdH = osdShown ? uint32_t(osdImage.height()) : 0;
-    const bool osdUpload = osdShown && f.osd.serial != osdSerial;
-    if (osdUpload) {
-        f.osd.serial = osdSerial;
-        for (uint32_t y = 0; y < osdH; y++)
-            std::memcpy(f.mapped + kOsdAt + size_t(y) * kOsdW * 4, osdImage.constScanLine(int(y)), size_t(osdW) * 4);
-    }
-
     VkCommandBuffer cmd = f.cmd;
     vkResetCommandBuffer(cmd, 0);
     VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -751,16 +720,6 @@ void Window::Impl::Draw() {
         w.pImageInfo = ii;
         vkUpdateDescriptorSets(d, 1, &w, 0, nullptr);
     }
-    {
-        const VkDescriptorImageInfo ii[2] = {{sampler, f.osd.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL},
-                                             {sampler, f.osd.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL}};
-        VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        w.dstSet = f.osd.set;
-        w.descriptorCount = 2;
-        w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        w.pImageInfo = ii;
-        vkUpdateDescriptorSets(d, 1, &w, 0, nullptr);
-    }
     auto barrier = [&](VkImage image, VkImageLayout from, VkImageLayout to, VkPipelineStageFlags2 srcStage, VkAccessFlags2 srcAccess,
                        VkPipelineStageFlags2 dstStage, VkAccessFlags2 dstAccess) {
         VkImageMemoryBarrier2 b{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2};
@@ -787,18 +746,6 @@ void Window::Impl::Draw() {
         copy.imageExtent = {shown[s].width, shown[s].height, 1};
         vkCmdCopyBufferToImage(cmd, f.staging, t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
         barrier(t.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
-                VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
-    }
-    if (osdUpload) {
-        barrier(f.osd.image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, 0, VK_PIPELINE_STAGE_2_COPY_BIT, VK_ACCESS_2_TRANSFER_WRITE_BIT);
-        VkBufferImageCopy copy{};
-        copy.bufferOffset = kOsdAt;
-        copy.bufferRowLength = kOsdW;
-        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-        copy.imageExtent = {osdW, osdH, 1};
-        vkCmdCopyBufferToImage(cmd, f.staging, f.osd.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
-        barrier(f.osd.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_2_COPY_BIT,
                 VK_ACCESS_2_TRANSFER_WRITE_BIT, VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
     }
 
@@ -850,25 +797,6 @@ void Window::Impl::Draw() {
         p.grph = shown[s].grph;
         p.ovl = shown[s].ovlScale;
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout, 0, 1, &f.screens[s].set, 0, nullptr);
-        vkCmdPushConstants(cmd, pipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push), &p);
-        vkCmdDraw(cmd, 4, 1, 0, 0);
-    }
-    // The on-screen display, pixel for pixel, in the top left corner of the first screen shown.
-    if (osdShown) {
-        const Rect& on = layout.tv.w > 0 ? layout.tv : layout.pad;
-        const double inset = (fullScreen ? 14 : 10) * sx;
-        const double x = std::floor(on.x * sx + inset), y = std::floor(on.y * sy + inset);
-        Push p{};
-        p.rect[0] = float(x / extent.width * 2 - 1);
-        p.rect[1] = float(y / extent.height * 2 - 1);
-        p.rect[2] = float(double(osdW) / extent.width * 2);
-        p.rect[3] = float(double(osdH) / extent.height * 2);
-        p.visible[0] = float(osdW); p.visible[1] = float(osdH);
-        p.texSize[0] = float(kOsdW); p.texSize[1] = float(kOsdH);
-        p.size[0] = float(osdW); p.size[1] = float(osdH);
-        p.opacity = osdOpacity;
-        p.flags = 8u;
-        vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout, 0, 1, &f.osd.set, 0, nullptr);
         vkCmdPushConstants(cmd, pipeLayout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(Push), &p);
         vkCmdDraw(cmd, 4, 1, 0, 0);
     }
@@ -945,93 +873,6 @@ void Window::Impl::Draw() {
     frame = (frame + 1) % kFrames;
 }
 
-// The on-screen display's text for now, and its picture when the text changed. Like Cemu's overlay: an optional
-// line of figures, and notices of the work that makes a first run stutter (shaders compiled, pipelines built).
-void Window::Impl::UpdateOsd() {
-    using namespace std::chrono;
-    const auto now = steady_clock::now();
-    constexpr auto kHold = milliseconds(2500);      // a compile notice stays this long after the last compile
-    constexpr double kFade = 0.4;                   // seconds
-
-    for (auto& n : host::osd::TakeNotes()) osdNotes.push_back({QString::fromStdString(n.text), now + milliseconds(n.milliseconds)});
-    std::erase_if(osdNotes, [&](const OsdNote& n) { return n.until <= now; });
-    const uint32_t shaders = host::osd::shadersCompiled.load(std::memory_order_relaxed);
-    const uint32_t pipelines = host::osd::pipelinesBuilt.load(std::memory_order_relaxed);
-    if (shaders != osdShaders) {
-        if (osdShaderUntil <= now) osdShaderRun = 0;
-        osdShaderRun += shaders - osdShaders;
-        osdShaders = shaders;
-        osdShaderUntil = now + kHold;
-    }
-    if (pipelines != osdPipelines) {
-        if (osdPipelineUntil <= now) osdPipelineRun = 0;
-        osdPipelineRun += pipelines - osdPipelines;
-        osdPipelines = pipelines;
-        osdPipelineUntil = now + kHold;
-    }
-
-    QStringList lines;
-    auto last = steady_clock::time_point::min();     // when the last notice goes
-    if (osdStats && host::osd::perfSerial.load(std::memory_order_relaxed)) {
-        const uint32_t fps = host::osd::fpsTenths.load(std::memory_order_relaxed);
-        lines << QString("%1 FPS   %2%").arg((fps + 5) / 10).arg(host::osd::speedPercent.load(std::memory_order_relaxed));
-        last = steady_clock::time_point::max();
-    }
-    if (osdNotices) {
-        if (osdShaderUntil > now) {
-            lines << (osdShaderRun == 1 ? QString("Compiled 1 shader") : QString("Compiled %1 shaders").arg(osdShaderRun));
-            last = std::max(last, osdShaderUntil);
-        }
-        if (osdPipelineUntil > now) {
-            lines << (osdPipelineRun == 1 ? QString("Built 1 pipeline") : QString("Built %1 pipelines").arg(osdPipelineRun));
-            last = std::max(last, osdPipelineUntil);
-        }
-        for (const OsdNote& n : osdNotes) { lines << n.text; last = std::max(last, n.until); }
-    }
-    // The whole display fades out as its last notice goes.
-    float opacity = 1;
-    if (!lines.isEmpty() && last != steady_clock::time_point::max())
-        opacity = float(std::clamp(duration<double>(last - now).count() / kFade, 0.0, 1.0));
-    const QString text = lines.join('\n');
-    if (text == osdText && opacity == osdOpacity) return;
-    osdOpacity = opacity;
-    fresh.store(true);
-    if (text == osdText) return;
-    osdText = text;
-    osdSerial++;
-    if (lines.isEmpty()) { osdImage = QImage(); return; }
-
-    // Painted at the screen's scale, so the text is as sharp as the rest of the window.
-    const double scale = view ? std::clamp(view->devicePixelRatio(), 1.0, 2.0) : 1.0;
-    QFont font = QGuiApplication::font();
-    font.setPixelSize(13);
-    font.setWeight(QFont::DemiBold);
-    font.setStyleStrategy(QFont::PreferAntialias);
-    const QFontMetricsF fm(font);
-    const double padX = 10, padY = 6, lineH = std::ceil(fm.height()) + 2;
-    double textW = 0;
-    for (const QString& l : lines) textW = std::max(textW, fm.horizontalAdvance(l));
-    const double maxW = kOsdW / scale, maxH = kOsdH / scale;
-    const int count = std::min(int(lines.size()), std::max(1, int((maxH - 2 * padY) / lineH)));
-    const double w = std::min(maxW, std::ceil(textW) + 2 * padX), h = count * lineH + 2 * padY;
-    QImage image(int(std::ceil(w * scale)), int(std::ceil(h * scale)), QImage::Format_RGBA8888_Premultiplied);
-    image.fill(Qt::transparent);
-    {
-        QPainter p(&image);
-        p.setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
-        p.scale(scale, scale);
-        QPainterPath box;
-        box.addRoundedRect(QRectF(0, 0, w, h), 8, 8);
-        p.fillPath(box, QColor(0, 0, 0, 165));
-        p.setFont(font);
-        p.setPen(QColor(255, 255, 255, 240));
-        for (int i = 0; i < count; i++)
-            p.drawText(QRectF(padX, padY + i * lineH, w - 2 * padX, lineH), Qt::AlignLeft | Qt::AlignVCenter,
-                       fm.elidedText(lines[i], Qt::ElideRight, w - 2 * padX));
-    }
-    osdImage = std::move(image);
-}
-
 void Window::Impl::Destroy() {
     if (!vk) return;
     VkDevice d = vk->device;
@@ -1041,7 +882,7 @@ void Window::Impl::Destroy() {
     }
     DropSwapchain();
     for (Frame& f : frames) {
-        for (Texture* tp : {&f.screens[0], &f.screens[1], &f.osd}) {
+        for (Texture* tp : {&f.screens[0], &f.screens[1]}) {
             Texture& t = *tp;
             if (t.view) vkDestroyImageView(d, t.view, nullptr);
             if (t.image) vkDestroyImage(d, t.image, nullptr);
@@ -1130,11 +971,6 @@ void Window::FullScreenChanged(bool on) {
     impl_->fresh.store(true);
 }
 
-void Window::SetOsd(bool statistics, bool notices) {
-    impl_->osdStats = statistics;
-    impl_->osdNotices = notices;
-}
-
 void Window::SetViewMode(ViewMode mode) {
     if (mode == impl_->mode) return;
     impl_->mode = mode;
@@ -1192,7 +1028,6 @@ void Window::Key(int sc, bool down, bool ctrl, bool alt) {
 void Window::Tick() {
     auto& a = *impl_;
     if (!a.view) return;
-    a.UpdateOsd();
     if (a.fresh.load() && a.visible.load()) a.Draw();
 
     // Ctrl is the program's own modifier (its shortcuts), as Command was on the Mac: no controller sees it.

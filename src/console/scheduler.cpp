@@ -1,5 +1,4 @@
 #include "debug/switches.h"
-#include "host/osd.h"
 #include "host/platform.h"
 #include "host/precise_sleep.h"
 #include "gamepad/gamepad.h"
@@ -193,8 +192,6 @@ std::chrono::steady_clock::time_point RunProcessors(Console& board, Host& host) 
     // starts again with the new host timestamp.
     const uint64_t initialSteps = elapsedSteps();
     uint64_t perfTb = elapsedTb(), perfPpc = initialSteps, perfFlips = 0;
-    auto osdAt = tStart;
-    uint64_t osdTb = perfTb, osdFlips = 0;
     double perfSecs = 0.0;
     uint32_t pollTick = 0;
     bool haveRef = false;
@@ -541,15 +538,6 @@ std::chrono::steady_clock::time_point RunProcessors(Console& board, Host& host) 
                 if (__builtin_expect(host.TakeDumpRequest(), 0)) {
                     armThread.Take(); // released again at the next round
                     ::host::WriteStateDump(board.config.root + "/statedump", bus, cpu, ppcCores, std::chrono::duration<double>(now - tStart).count());
-                }
-                // The on-screen display's figures, once a second (the same sums as the [PERF] line's).
-                if (now - osdAt >= std::chrono::seconds(1)) {
-                    const double dt = std::chrono::duration<double>(now - osdAt).count();
-                    const uint64_t tb = elapsedTb(), flips = bus.HW().Gpu().tvFlips_ + bus.HW().WiiDisplayCopies();
-                    ::host::osd::speedPercent.store(uint32_t(std::lround(100.0 * double(tb - osdTb) / 62156250.0 / dt)), std::memory_order_relaxed);
-                    ::host::osd::fpsTenths.store(uint32_t(std::lround(10.0 * double(flips - osdFlips) / dt)), std::memory_order_relaxed);
-                    ::host::osd::perfSerial.fetch_add(1, std::memory_order_relaxed);
-                    osdAt = now; osdTb = tb; osdFlips = flips;
                 }
                 if (std::chrono::duration_cast<std::chrono::seconds>(now - tLastPerf).count() >= 5) {
                     tLastPerf = now;

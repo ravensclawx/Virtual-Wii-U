@@ -1,6 +1,5 @@
 // Shader modules, graphics pipelines and the pipeline cache on disk (from pipelines.mm at macos-final).
 #include "host/gpu/vk_renderer_impl.h"
-#include "host/osd.h"
 #include <filesystem>
 #include <fstream>
 #include <thread>
@@ -306,11 +305,6 @@ VkPipeline Renderer::Impl::GetOrCreatePipeline(const CompiledShader& vs, const C
         gp.pNext = &feedback;
         const double t0 = Seconds();
         const VkResult r = vkCreateGraphicsPipelines(dev, pipelineCache, 1, &gp, nullptr, &pipe);
-        // MoltenVK marks the hit on the two stages and not on the whole; other drivers on the whole.
-        constexpr VkPipelineCreationFeedbackFlags kHit =
-            VK_PIPELINE_CREATION_FEEDBACK_VALID_BIT | VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT;
-        const bool cached = (whole.flags & kHit) == kHit || ((stages[0].flags & kHit) == kHit && (stages[1].flags & kHit) == kHit);
-        if (r == VK_SUCCESS && !cached) osd::pipelinesBuilt.fetch_add(1, std::memory_order_relaxed);
         static const bool s_hitch = debug::Value("hitch") != nullptr;
         if (s_hitch) std::printf("[HITCH] pipeline build %.1f ms (feedback %x, %.1f ms; stages %x %x)\n", (Seconds() - t0) * 1e3, whole.flags, double(whole.duration) / 1e6, stages[0].flags, stages[1].flags);
         if (r != VK_SUCCESS) {

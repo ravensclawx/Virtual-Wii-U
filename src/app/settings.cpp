@@ -32,8 +32,6 @@ Settings Settings::Load() {
     s.cameraDevice = Get("CameraDevice").value_or("");
     s.padBattery = std::clamp(GetInt("PadBattery", 6), 1, 6);
     s.view = ViewMode(std::clamp(GetInt("ViewMode", 0), 0, 2));
-    s.osdStats = GetBool("OsdStatistics", false);
-    s.osdNotices = GetBool("OsdNotices", true);
     return s;
 }
 
@@ -55,8 +53,6 @@ void Settings::Save() const {
     Set("PadMicrophone", padMicrophone ? "1" : "0");
     Set("PadBattery", std::to_string(padBattery));
     Set("ViewMode", std::to_string(int(view)));
-    Set("OsdStatistics", osdStats ? "1" : "0");
-    Set("OsdNotices", osdNotices ? "1" : "0");
     if (sdCard.empty()) Remove("SdCard"); else Set("SdCard", sdCard);
     if (usbDrive.empty()) Remove("UsbDrive"); else Set("UsbDrive", usbDrive);
     if (micDevice.empty()) Remove("MicDevice"); else Set("MicDevice", micDevice);

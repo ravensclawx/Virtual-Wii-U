@@ -17,8 +17,6 @@ struct Frontend {
     std::atomic<int> consoleEject{0};       // the same for its EJECT button
     std::atomic<int> consolePower{0};       // presses of the console's POWER button not yet delivered
     std::atomic<bool> dumpState{false};     // write a state dump (SIGUSR1, the control pipe's "dump")
-    void RequestScreenshot(const std::string& prefix) { std::lock_guard<std::mutex> lk(m_); shot_ = prefix; }
-    std::string TakeScreenshotRequest() { std::lock_guard<std::mutex> lk(m_); std::string s; s.swap(shot_); return s; }
     // The control pipe's commands for the front end ("ui..."), carried out on the main thread (app/ui.h, UiCommand).
     void PostUi(std::string line) { std::lock_guard<std::mutex> lk(m_); ui_.push_back(std::move(line)); }
     std::vector<std::string> TakeUi() { std::lock_guard<std::mutex> lk(m_); std::vector<std::string> v; v.swap(ui_); return v; }
@@ -35,7 +33,6 @@ struct Frontend {
 
 private:
     std::mutex m_;
-    std::string shot_;
     std::vector<std::string> ui_;
 };
 

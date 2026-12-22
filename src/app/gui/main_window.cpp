@@ -3,13 +3,13 @@
 // in File, Settings and Help, the macOS-only ones are left out), a toolbar on the stage's colour (Insert Disc,
 // POWER and its lamp, the screen layout, Input, Audio, GamePad Connection, Real GamePad), and the view of the two
 // screens. Ctrl stands for the Mac's Command key; F11 is full screen.
-#include "host/osd.h"
 #include "app/gui/dialogs.h"
 #include "app/audio.h"
 #include "app/frontend.h"
 #include "app/gui/design.h"
 #ifdef _WIN32
 #include <windows.h>
+#include <winioctl.h>
 #endif
 #include "app/gui/keys.h"
 #include "app/gui/real_gamepad.h"
@@ -18,6 +18,7 @@
 #include "app/window.h"
 #include "console/disc_drive.h"
 #include "console/media_slots.h"
+#include "console/sd_card.h"
 #include "console/smc.h"
 #include "console/usb_keyboard.h"
 #include "gamepad/gamepad.h"
@@ -98,7 +99,16 @@ public:
         qApp->installEventFilter(this);
     }
 
-    ~Main() override { qApp->removeEventFilter(this); g_main = nullptr; }
+    ~Main() override {
+#ifdef _WIN32
+        if (sdWatch_ != INVALID_HANDLE_VALUE) {
+            FindCloseChangeNotification(sdWatch_);
+            sdWatch_ = INVALID_HANDLE_VALUE;
+        }
+#endif
+        qApp->removeEventFilter(this);
+        g_main = nullptr;
+    }
 
     void Finish() { finished_ = true; close(); }
 
@@ -129,23 +139,14 @@ public:
         const bool pad = gamepad::Running();
         const bool builtIn = ui.settings.gamepad == GamepadMode::BuiltIn;
         A("fullScreen")->setText(isFullScreen() ? "Exit Full Screen" : "Enter Full Screen");
-        A("osdStats")->setChecked(ui.settings.osdStats);
-        A("osdNotices")->setChecked(ui.settings.osdNotices);
         const int view = builtIn ? int(ui.settings.view) : int(ViewMode::Tv);
         for (int i = 0; i < 3; i++) {
             QAction* a = A(i == 0 ? "viewBoth" : i == 1 ? "viewTv" : "viewGamePad");
             a->setChecked(i == view);
             a->setEnabled(builtIn);
         }
-        for (int usb = 0; usb < 2; usb++) {
-            auto& slot = usb ? console::TheUsbPort() : console::TheSdSlot();
-            uint32_t generation = 0;
-            const QString file = QFileInfo(Str(slot.Current(generation))).fileName();
-            QAction* a = A(usb ? "disconnectUsb" : "removeSd");
-            a->setText(!file.isEmpty() ? QString(usb ? "Disconnect “%1”" : "Remove “%1”").arg(file)
-                                       : (usb ? "Disconnect USB Drive" : "Remove SD Card"));
-            a->setEnabled(!file.isEmpty());
-        }
+        A("virtualUsb")->setChecked(console::TheUsbPort().Occupied());
+        PollSdFolderWatch();
         for (QAction* a : padButtons_) a->setEnabled(pad);
         A("scanAmiibo")->setEnabled(pad);
         A("removeAmiibo")->setEnabled(pad && gamepad::TagPresent());
@@ -244,23 +245,80 @@ private:
     }
 
     void BuildMenus();
+    void PollSdFolderWatch() {
+#ifdef _WIN32
+        uint32_t gen = 0;
+        const std::string cur = console::TheSdSlot().Current(gen);
+        if (cur != sdWatchPath_) {
+            if (sdWatch_ != INVALID_HANDLE_VALUE) {
+                FindCloseChangeNotification(sdWatch_);
+                sdWatch_ = INVALID_HANDLE_VALUE;
+            }
+            sdWatchPath_ = cur;
+            sdReloadAt_ = 0.0;
+            if (!cur.empty() && QFileInfo(Str(cur)).isDir()) {
+                sdWatch_ = FindFirstChangeNotificationW(
+                    Str(cur).toStdWString().c_str(), TRUE,
+                    FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME |
+                    FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE);
+            }
+        }
+        if (sdWatch_ != INVALID_HANDLE_VALUE) {
+            bool changed = false;
+            while (WaitForSingleObject(sdWatch_, 0) == WAIT_OBJECT_0) {
+                changed = true;
+                if (!FindNextChangeNotification(sdWatch_)) break;
+            }
+            if (changed && !console::SdCard::IsFolderSyncActive())
+                sdReloadAt_ = HostSeconds() + 1.5;
+            if (sdReloadAt_ > 0.0 && HostSeconds() >= sdReloadAt_) {
+                sdReloadAt_ = 0.0;
+                if (!sdWatchPath_.empty() && QFileInfo(Str(sdWatchPath_)).isDir()) {
+                    std::printf("[APP] SD card folder changed; reloading\n");
+                    console::TheSdSlot().Insert(sdWatchPath_);
+                }
+            }
+        }
+#endif
+    }
 
     Ui& ui_;
     QWidget* container_ = nullptr;
     std::map<std::string, QAction*> actions_;
     std::vector<QAction*> padButtons_;
     bool finished_ = false, wasMaximized_ = false;
+#ifdef _WIN32
+    HANDLE sdWatch_ = INVALID_HANDLE_VALUE;
+    std::string sdWatchPath_;
+    double sdReloadAt_ = 0.0;
+#endif
 };
 
-QString ScreenshotFolder() {
-    QString pictures = QStandardPaths::writableLocation(QStandardPaths::PicturesLocation);
-    if (pictures.isEmpty()) pictures = QDir::homePath();
-    const QString dir = QDir(pictures).filePath("Virtual Wii U");
-    QDir().mkpath(dir);
-    return dir;
-}
-
 void OpenFolder(const QString& path) { QDesktopServices::openUrl(QUrl::fromLocalFile(path)); }
+
+bool EnsureSparseUsbImage(const QString& path, uint64_t bytes) {
+    if (QFileInfo::exists(path)) return true;
+    QDir().mkpath(QFileInfo(path).absolutePath());
+#ifdef _WIN32
+    HANDLE h = CreateFileW(path.toStdWString().c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return QFileInfo::exists(path);
+    DWORD returned = 0;
+    DeviceIoControl(h, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &returned, nullptr);
+    LARGE_INTEGER li{};
+    li.QuadPart = static_cast<LONGLONG>(bytes);
+    const bool ok = SetFilePointerEx(h, li, nullptr, FILE_BEGIN) && SetEndOfFile(h);
+    CloseHandle(h);
+    if (!ok) DeleteFileW(path.toStdWString().c_str());
+    return ok;
+#else
+    QFile f(path);
+    if (!f.open(QIODevice::WriteOnly)) return false;
+    const bool ok = f.resize(static_cast<qint64>(bytes));
+    f.close();
+    if (!ok) QFile::remove(path);
+    return ok;
+#endif
+}
 
 void InsertDisc(Ui& ui, const std::string& path) {
     console::TheDiscSlot().Insert(path);
@@ -274,7 +332,7 @@ void Main::BuildMenus() {
     const auto ctrl = [](int key) { return QKeySequence(Qt::CTRL | key); };
     const auto ctrlShift = [](int key) { return QKeySequence(Qt::CTRL | Qt::SHIFT | key); };
 
-    // File: media, screenshots, folders, the system software; closing and quitting.
+    // File: media, folders, closing and quitting.
     QMenu* file = bar->addMenu("&File");
     Act(file, "insertDisc", "Insert Disc…", [this, &ui] {
         const QString path = ChooseFile(this, "Disc", "Choose a Wii U or Wii disc image. Keep a Wii U disc's key in the same folder.",
@@ -286,31 +344,33 @@ void Main::BuildMenus() {
         QTimer::singleShot(150, [&ui] { RefreshOpenWindows(ui); });
     }, {ctrl(Qt::Key_E)});
     file->addSeparator();
-    auto media = [this, &ui](bool usb) {
-        const QString path = ChooseFile(this, usb ? "UsbDrive" : "SdCard", usb ? "Choose a USB drive image." : "Choose a FAT16 or FAT32 SD card image.");
-        if (path.isEmpty()) return;
-        (usb ? ui.settings.usbDrive : ui.settings.sdCard) = path.toStdString();
-        (usb ? console::TheUsbPort() : console::TheSdSlot()).Insert(path.toStdString());
+    Check(file, "virtualUsb", "Virtual USB Drive", [this, &ui] {
+        if (console::TheUsbPort().Occupied()) {
+            ui.settings.usbDrive.clear();
+            console::TheUsbPort().Remove();
+        } else {
+            const QString path = QDir(Str(ui.dataFolder)).filePath("usb.img");
+            constexpr uint64_t kUsbBytes = 512ull * 1024 * 1024 * 1024;
+            if (!EnsureSparseUsbImage(path, kUsbBytes)) {
+                QMessageBox::warning(this, "Virtual USB Drive", "Could not create the virtual USB drive image.");
+                Refresh(false);
+                return;
+            }
+            ui.settings.usbDrive = path.toStdString();
+            console::TheUsbPort().Insert(ui.settings.usbDrive);
+        }
         ApplySettings(ui);
-    };
-    auto remove = [&ui](bool usb) {
-        (usb ? ui.settings.usbDrive : ui.settings.sdCard).clear();
-        (usb ? console::TheUsbPort() : console::TheSdSlot()).Remove();
-        ApplySettings(ui);
-    };
-    QMenu* sd = file->addMenu("SD Card");
-    Act(sd, "insertSd", "Insert SD Card…", [media] { media(false); }, {ctrl(Qt::Key_D)});
-    Act(sd, "removeSd", "Remove SD Card", [remove] { remove(false); }, {ctrlShift(Qt::Key_D)});
-    QMenu* usb = file->addMenu("USB Drive");
-    Act(usb, "connectUsb", "Connect USB Drive…", [media] { media(true); }, {ctrl(Qt::Key_U)});
-    Act(usb, "disconnectUsb", "Disconnect USB Drive", [remove] { remove(true); }, {ctrlShift(Qt::Key_U)});
+    }, {ctrl(Qt::Key_U)});
     file->addSeparator();
-    Act(file, "screenshot", "Take Screenshot", [&ui] {
-        const QString stamp = QDateTime::currentDateTime().toString("yyyy-MM-dd 'at' HH.mm.ss");
-        ui.frontend->RequestScreenshot(QDir(ScreenshotFolder()).filePath(stamp).toStdString());
-        host::osd::Notify("Screenshot saved");
-    }, {ctrl(Qt::Key_S)});
-    Act(file, "showScreenshots", "Open Screenshots Folder", [] { OpenFolder(ScreenshotFolder()); }, {ctrlShift(Qt::Key_S)});
+    Act(file, "openSdFolder", "Open SD Card Folder", [&ui] {
+        uint32_t gen = 0;
+        const std::string cur = console::TheSdSlot().Current(gen);
+        QString dir = !cur.empty() && QFileInfo(Str(cur)).isDir()
+            ? Str(cur)
+            : QDir(Str(ui.dataFolder)).filePath("sdcard");
+        QDir().mkpath(dir);
+        OpenFolder(dir);
+    });
     Act(file, "showDataFolder", "Open System Data Folder", [&ui] { if (!ui.dataFolder.empty()) OpenFolder(Str(ui.dataFolder)); });
     file->addSeparator();
     Act(file, "quit", "E&xit", [this] { close(); }, {QKeySequence(Qt::ALT | Qt::Key_F4)});
@@ -323,11 +383,6 @@ void Main::BuildMenus() {
         QAction* a = Check(view, names[i], titles[i], [&ui, i] { ui.settings.view = ViewMode(i); ApplySettings(ui); }, {ctrl(Qt::Key_1 + i)});
         layouts->addAction(a);
     }
-    view->addSeparator();
-    QMenu* overlay = view->addMenu("Overlay");
-    Check(overlay, "osdStats", "Show FPS", [&ui] { ui.settings.osdStats = !ui.settings.osdStats; ApplySettings(ui); },
-          {ctrlShift(Qt::Key_F)});
-    Check(overlay, "osdNotices", "Show Shaders and Pipelines", [&ui] { ui.settings.osdNotices = !ui.settings.osdNotices; ApplySettings(ui); });
     view->addSeparator();
     Act(view, "fullScreen", "Enter Full Screen", [this] { SetFullScreen(!isFullScreen()); },
         {QKeySequence(Qt::Key_F11), QKeySequence(Qt::ALT | Qt::Key_Return)});
@@ -456,7 +511,6 @@ void ApplySettings(Ui& ui) {
         } else {
             ui.window->SetViewMode(effectiveView);
         }
-        ui.window->SetOsd(ui.settings.osdStats, ui.settings.osdNotices);
         ui.window->SetInputConfig(ui.input);
         ui.window->SetUsbKeyboard(ui.settings.usbKeyboard);
     }

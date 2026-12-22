@@ -81,7 +81,6 @@ public:
     bool Service(uint64_t tb) override {
         EnsureOpened();
         if (sound_ && !padAudio_ && gamepad::Running()) { padAudio_ = true; cfg_.audio->SetPadSource(gamepad::Speaker); }
-        if (const std::string prefix = fe_.TakeScreenshotRequest(); !prefix.empty()) screens_.Write(board_, prefix);
         // What the Wii Remote's camera can see of the GamePad: its Sensor Bar lights.
         remote::TheHands().wiiTv.store(board_ && board_->bus.CompatWindow(), std::memory_order_relaxed);
         remote::TheHands().gamePadLights.store(gamepad::SensorBarOn(), std::memory_order_relaxed);

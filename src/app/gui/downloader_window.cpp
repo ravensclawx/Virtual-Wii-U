@@ -47,7 +47,7 @@ QString Str(const std::string& s) { return QString::fromStdString(s); }
 
 class Downloader final : public QDialog {
 public:
-    Downloader(Ui* ui, bool modal) : QDialog(modal ? nullptr : MainWindow(), Qt::Dialog | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
+    Downloader(Ui* ui, bool modal) : QDialog(nullptr, (modal ? Qt::Dialog : Qt::Window) | Qt::WindowTitleHint | Qt::WindowCloseButtonHint),
                                      ui_(ui), modal_(modal) {
         setObjectName("installWindow");
         setWindowTitle(modal ? "Set Up Virtual Wii U" : "Install System Software");
@@ -559,6 +559,8 @@ void ShowDownloader(Ui& ui) {
     if (!g_downloader || (!g_downloader->isVisible() && !g_downloader->Running())) {
         delete g_downloader;
         g_downloader = new gui::Downloader(&ui, false);
+        if (QWidget* mw = gui::MainWindow())
+            g_downloader->move(mw->frameGeometry().center() - g_downloader->rect().center());
     }
     g_downloader->SetUi(&ui);
     g_downloader->SetTarget(ui.dataFolder);

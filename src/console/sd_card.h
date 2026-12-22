@@ -22,6 +22,7 @@ namespace console {
 
 class SdCard {
 public:
+    ~SdCard() { Close(); }
     bool Open(const std::string& imageFile);
     void Close();
     bool HasImage() const { return disk_.IsOpen(); }
@@ -41,6 +42,8 @@ public:
     bool Read(uint32_t sector, uint32_t count, uint8_t* out) { return disk_.Read(sector, count, out); }
     bool Write(uint32_t sector, uint32_t count, const uint8_t* in) { written_ += count; return disk_.Write(sector, count, in); }
     void Flush() { disk_.Flush(); }
+    // True while Close() is writing console changes back to the synced host folder (or shortly after).
+    static bool IsFolderSyncActive();
 
     bool trace = false;
 
@@ -53,6 +56,8 @@ private:
     Emmc::Answer Application(uint8_t cmd, uint32_t arg);
 
     host::DiskImage disk_;
+    std::string syncFolder_;
+    std::string syncImage_;
     uint32_t sectors_ = 0;
     State state_ = Idle;
     uint16_t rca_ = 0;

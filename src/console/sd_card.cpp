@@ -1,7 +1,11 @@
 #include "console/sd_card.h"
+#include "host/storage/fat32_folder.h"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 
 namespace console {
 
@@ -11,21 +15,80 @@ enum : uint32_t {
     kReadyForData = 1u << 8, kAppCmd = 1u << 5,
     kVoltages = 0x00FF8000u,                 // 2.7 to 3.6 V
 };
+
+std::atomic<bool> g_folderSyncInProgress{false};
+std::atomic<int64_t> g_folderSyncDoneMs{0};
+
+int64_t SteadyMs() {
+    using namespace std::chrono;
+    return duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count();
+}
+}
+
+bool SdCard::IsFolderSyncActive() {
+    if (g_folderSyncInProgress.load(std::memory_order_acquire)) return true;
+    const int64_t done = g_folderSyncDoneMs.load(std::memory_order_acquire);
+    return done != 0 && (SteadyMs() - done) < 600;
 }
 
 bool SdCard::Open(const std::string& imageFile) {
-    if (!disk_.Open(imageFile)) return false;
+    Close();
+    std::error_code ec;
+    auto toPath = [](const std::string& s) {
+        return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+    };
+    const auto p = toPath(imageFile);
+    std::string targetImage = imageFile;
+    if (std::filesystem::is_directory(p, ec)) {
+        const auto tmp = std::filesystem::temp_directory_path(ec) / "virtual-wii-u-sd-sync.img";
+        const auto u8tmp = tmp.u8string();
+        syncImage_.assign(u8tmp.begin(), u8tmp.end());
+        syncFolder_ = imageFile;
+        std::string err;
+        if (!host::storage::PackFolderToFat32(syncFolder_, syncImage_, err)) {
+            std::fprintf(stderr, "[SD] Folder sync pack failed: %s\n", err.c_str());
+            syncFolder_.clear();
+            syncImage_.clear();
+            return false;
+        }
+        targetImage = syncImage_;
+        std::printf("[SD] Mounted folder as virtual 4+ GiB FAT32 SDHC: %s\n", syncFolder_.c_str());
+    }
+    if (!disk_.Open(targetImage)) {
+        if (!syncImage_.empty()) std::filesystem::remove(toPath(syncImage_), ec);
+        syncFolder_.clear();
+        syncImage_.clear();
+        return false;
+    }
     // The CSD counts the capacity in units of 512 KiB.
     const uint64_t units = std::min<uint64_t>(disk_.Sectors() / 1024u, 0x400000u);
-    if (!units) { disk_.Close(); return false; }
+    if (!units) { Close(); return false; }
     sectors_ = units * 1024u > 0xFFFFFFFFull ? 0xFFFFFC00u : uint32_t(units * 1024u);
     PowerCycle();
     return true;
 }
 
 void SdCard::Close() {
+    const bool hadWrites = written_ > 0;
     disk_.Close();
     sectors_ = 0;
+    if (!syncFolder_.empty() && !syncImage_.empty()) {
+        std::error_code ec;
+        if (hadWrites) {
+            g_folderSyncInProgress.store(true, std::memory_order_release);
+            std::string err;
+            if (!host::storage::SyncFat32ToFolder(syncImage_, syncFolder_, err)) {
+                std::fprintf(stderr, "[SD] Folder sync write-back failed: %s\n", err.c_str());
+            } else {
+                std::printf("[SD] Synced console writes back to %s\n", syncFolder_.c_str());
+            }
+            g_folderSyncDoneMs.store(SteadyMs(), std::memory_order_release);
+            g_folderSyncInProgress.store(false, std::memory_order_release);
+        }
+        std::filesystem::remove(std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(syncImage_.data()), syncImage_.size())), ec);
+        syncFolder_.clear();
+        syncImage_.clear();
+    }
 }
 
 void SdCard::PowerCycle() {

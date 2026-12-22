@@ -1,5 +1,4 @@
 #include "host/gpu/vk_context.h"
-#include "host/osd.h"
 #include "debug/switches.h"
 #include <shaderc/shaderc.h>
 #include <algorithm>
@@ -327,7 +326,6 @@ std::vector<uint32_t> CompileGlsl(VkShaderStageFlagBits stage, const std::string
         out.resize(bytes / 4);
         std::memcpy(out.data(), shaderc_result_get_bytes(r), bytes);
         if (cache.on) cache.Put(key, out);
-        osd::shadersCompiled.fetch_add(1, std::memory_order_relaxed);
     } else if (error) {
         *error = shaderc_result_get_error_message(r);
     }

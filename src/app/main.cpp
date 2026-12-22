@@ -164,14 +164,25 @@ int RunWindowed(MachineThread& m, app::Settings settings, std::string folder, in
     ui.dataFolder = folder;
     m.cfg.root = folder;
     ApplySettings(m.cfg, ui.settings);
-    // Auto-boot both the console and built-in GamePad immediately on launch (normal start and fresh setup).
+    // Auto-boot the console immediately on launch (normal start and fresh setup).
+    // Keep the default padOnAfter (2.0 s of console time) so the built-in GamePad doesn't join
+    // before the console's DRH host chip finishes cycling its network up at ~1 s.
     m.cfg.startInStandby = false;
-    m.cfg.padOnAfter = 0.0;
     m.cfg.window = &window;
     m.cfg.audio = &audio;
-    // The SD card and the USB drive that were in when the program was last used are in again. (A headless
-    // session starts with neither: its script puts them in.)
-    if (!console::TheSdSlot().Occupied() && !ui.settings.sdCard.empty()) console::TheSdSlot().Insert(ui.settings.sdCard);
+    // Auto-mount the user's SD card folder by default (created automatically on first launch)
+    // unless a custom SD card folder/image was chosen in settings.
+    if (!console::TheSdSlot().Occupied()) {
+        std::string sdPath = ui.settings.sdCard;
+        if (sdPath.empty()) {
+            const auto defSd = std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(folder.data()), folder.size())) / "sdcard";
+            std::error_code ec;
+            std::filesystem::create_directories(defSd, ec);
+            const auto u8 = defSd.u8string();
+            sdPath.assign(u8.begin(), u8.end());
+        }
+        console::TheSdSlot().Insert(sdPath);
+    }
     if (!ui.settings.usbDrive.empty()) console::TheUsbPort().Insert(ui.settings.usbDrive);
     console::TheUsbKeyboard().SetConnected(ui.settings.usbKeyboard);
     window.SetUsbKeyboard(ui.settings.usbKeyboard);

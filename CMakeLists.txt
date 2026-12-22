@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.20)
 # Virtual Wii U for Linux and Windows (x86-64) and macOS (Apple silicon, MoltenVK).
 #   Linux:   clang + the system's libstdc++ (Ubuntu's Qt is built with it)
 #   Windows: MSYS2 CLANG64 (clang + libc++ + UCRT)
-project(Virtual-Wii-U VERSION 2.1.0 LANGUAGES C CXX)
+project(Virtual-Wii-U VERSION 2.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -82,6 +82,7 @@ add_library(virtual_wii_u_core STATIC
     src/console/usb_keyboard.cpp
     src/console/media_slots.cpp
     src/host/storage/disk_image.cpp
+    src/host/storage/fat32_folder.cpp
     src/host/storage/image_file.cpp
     src/console/latte/sdhci.cpp
     src/host/storage/sector_overlay.cpp

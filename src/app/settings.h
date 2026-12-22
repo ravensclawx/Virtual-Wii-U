@@ -26,7 +26,6 @@ struct Settings {
     bool padCamera = true, padMicrophone = true;  // the host's camera and microphone may stand in for the GamePad's
     int padBattery = 6;                           // the GamePad's battery level, 1..6 (gamepad::Battery)
     ViewMode view = ViewMode::Both;
-    bool osdStats = false, osdNotices = true;     // the on-screen display: frames a second and speed; compile notices
     std::string sdCard, usbDrive;                 // the image files in the SD card slot and the USB port; empty: nothing there
     std::string micDevice, cameraDevice;          // preferred host microphone / camera name; empty: system default
 

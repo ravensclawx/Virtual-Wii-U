@@ -1,6 +1,6 @@
 # Virtual Wii U
 
-**Version 2.1.0** · [Website](https://ravensclawx.github.io/Virtual-Wii-U/) · [Setup](#set-up-your-wii-u) · [Wi-Fi Adapters](docs/ADAPTERS.md) · [Build & Test](Development.md) · [Releases](https://github.com/ravensclawx/Virtual-Wii-U/releases)
+**Version 2.2.0** · [Website](https://ravensclawx.github.io/Virtual-Wii-U/) · [Setup](#set-up-your-wii-u) · [Wi-Fi Adapters](docs/ADAPTERS.md) · [Build & Test](Development.md) · [Releases](https://github.com/ravensclawx/Virtual-Wii-U/releases)
 
 Virtual Wii U emulates the Wii U console and GamePad on Windows 10 and 11 (x86-64). The two devices run their own firmware and communicate over an emulated Wi-Fi link. Use both screens together, switch between them, or connect a supported physical GamePad.
 
