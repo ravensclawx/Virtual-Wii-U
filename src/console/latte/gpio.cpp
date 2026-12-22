@@ -1,4 +1,4 @@
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "console/latte/gpio.h"
 #include "console/seeprom.h"
 #include <cstdio>

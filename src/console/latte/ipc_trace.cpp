@@ -1,4 +1,4 @@
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "console/latte/ipc_trace.h"
 #include "console/memory.h"
 #include <algorithm>

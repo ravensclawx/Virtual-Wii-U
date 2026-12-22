@@ -11,7 +11,7 @@ namespace console {
 // ProgramRevision, 0x41 SystemEventFlag, 0x44 NotificationLED, 0x45 PowerFailureState, 0x60 LAPSSetting, 0x61
 // SystemError (8 bytes); single-byte commands at lower numbers (lamps, reset pulses, disc drive power).
 //
-// STAND-IN: the chip's own program is not run. What is written is stored and read back,
+// STAND-IN (PHILOSOPHY.md rule 6): the chip's own program is not run. What is written is stored and read back,
 // and kept while the console is off (Kept), as the chip keeps its power then. One thing is acted on, the
 // stand-by timer: the system software writes TimerCounter as it shuts down (0x80 with the top bits of a number
 // of seconds, then its middle and low byte: 15 after an ordinary shutdown, 3600 after a stay in its ECO mode),

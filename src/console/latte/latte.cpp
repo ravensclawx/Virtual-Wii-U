@@ -1,4 +1,4 @@
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "console/media_slots.h"
 #include "console/drh/video.h"
 #include "console/drh/wifi.h"
@@ -117,9 +117,23 @@ void Latte::RunDeferred() {
     std::vector<uint8_t> todo;
     { Hold g(*this); todo.swap(deferred_); deferredPending_.store(false); }
     for (uint8_t k : todo) {
-        if (k == 1) { if (espressoResetCb_) espressoResetCb_(); }
-        else if (espressoHaltCb_) espressoHaltCb_();
+        if (k == 1) espressoAwake_ = espressoResetCb_ && espressoResetCb_();
+        else {
+            espressoAwake_ = false;
+            if (espressoHaltCb_) espressoHaltCb_();
+        }
     }
+}
+
+void Latte::PressPower() {
+    Hold g(*this);
+    if (bus_.CompatWindow()) wiiPowerTicks_ = 18984; // assume a 10 ms conditioned pulse
+    else smc_.Event(0x40);
+    UpdatePowerPin();
+}
+
+void Latte::UpdatePowerPin() {
+    gpio_.SetInput(0, bus_.CompatWindow() ? wiiPowerTicks_ != 0 : !smc_.Line());
 }
 
 void Latte::Tick(uint32_t cycles) {
@@ -129,6 +143,7 @@ void Latte::Tick(uint32_t cycles) {
             if (piIntmrPpc_[c] & 0x00800000u) piIntsrPpc_[c] |= 0x00800000u;
         }
     }
+    if (bus_.CompatWindow()) wiiVi_.Tick(cycles ? cycles : 1);
     const bool alarm = timer_.Advance(cycles > 0 ? cycles : 1);
     world_clock_add_ticks(cycles > 0 ? cycles : 1);   // the emulated world's clock counts this timer's periods
     if (alarm) {
@@ -142,8 +157,9 @@ void Latte::Tick(uint32_t cycles) {
         if (disc_.SlotChanged()) { sataInt_ |= 1u; SataInterrupt(); smc_.Event(0x10); }
         MediaChanges();
     }
-    // The power controller's line on pin 0, and the pins' interrupt (IRQ 11).
-    gpio_.SetInput(0, !smc_.Line());
+    // Wii mode routes the active-high power switch to pin 0.
+    wiiPowerTicks_ -= std::min(wiiPowerTicks_, cycles);
+    UpdatePowerPin();
     if (gpio_.Interrupt()) intsrArm_ |= (1u << 11);
     if (sd1Wifi_.PollNetwork()) {
         intsrArm_ |= (1u << 8); // IRQ 8 = SD1 (Wi-Fi incoming packets)
@@ -204,12 +220,16 @@ void Latte::FastForwardToAlarm() {
 }
 
 bool Latte::HasPendingIRQ() const {
+    if (bus_.CompatWindow()) return (intsrArm_ & intmrArm_) != 0;
     return ((intsrArm_ & (intmrArm_ | intmrLatteArm0_)) != 0) ||
            ((intsrLatteArm_ & (intmrLatteArm_ | intmrLatteArm1_)) != 0);
 }
 
 bool Latte::HasPpcPendingIRQ(uint32_t core) const {
     if (core >= 3) return false;
+    if (bus_.CompatWindow()) {
+        return core == 1 && (WiiInterrupts() & piIntmrPpc_[1]);
+    }
     bool latteIrq = ((intsrAllPpc_[core] & intmrAllPpc_[core]) != 0) ||
                     ((intsrLattePpc_[core] & intmrLattePpc_[core]) != 0);
     uint32_t piSr = piIntsrPpc_[core] | (latteIrq ? 0x01000000u : 0u);
@@ -293,7 +313,87 @@ uint32_t Latte::Read32(uint32_t paddr) {
     return v;
 }
 
+// Wii drive interface: the Wii's own command words, carried to the same optical drive as Cafe's packet
+// commands (in their packet form where IOSU has one: 12 -> F5, A8 -> E8, DA). STAND-IN: completion is
+// immediate, with status latched until W1C. The commands are the Wii drive's as publicly described
+// (https://wiibrew.org/wiki/Hardware/Drive_Interface): 12 inquiry, A8 read (where in units of four bytes, how
+// many bytes; the same word with 0x40 reads the disc's ID), DA the burst cutting area, E0 the error of the last
+// command (in the immediate register), E3 stop motor, AB seek, E4 audio buffer set-up. The DVD-Video commands
+// (A4, AD and the rest) are refused, as a retail drive refuses them: error 05/20/00.
+void Latte::WriteWiiDi(unsigned i, uint32_t value) {
+    auto& status = wiiDi_[0];
+    if (i == 0) status = (status & 0x54 & ~value) | (value & 0x2A);
+    else if (i == 1) wiiDi_[1] = (wiiDi_[1] & 4 & ~value) | (value & 2);
+    else if (i == 5 || i == 6) wiiDi_[i] = value & 0x1FFFFFE0;
+    else wiiDi_[i] = value;
+    if (i == 7 && (value & 1)) {
+        const unsigned op = wiiDi_[2] >> 24;
+        const bool dma = (value & 6) == 2;   // DMA, drive to memory
+        const uint32_t length = wiiDi_[6];
+        bool success = false;
+        // A packet to the drive whose data goes to memory by DMA.
+        auto toMemory = [&](DiscDrive::Request& req) {
+            req.ata = 0xA0;
+            req.room = length;
+            auto* dst = dma && length ? bus_.GetPhysPtr(wiiDi_[5], length) : nullptr;
+            if (!dst) { wiiDiError_ = 0x052400; return; }
+            const auto answer = disc_.Command(req);
+            if (answer.status & 1) { wiiDiError_ = disc_.LastSense(); return; }
+            std::memcpy(dst, answer.data.data(), std::min<size_t>(answer.data.size(), length));
+            wiiDi_[5] += length;
+            wiiDi_[6] = 0;
+            success = true;
+        };
+        if (op != 0xE0) wiiDiError_ = 0;
+        DiscDrive::Request req{};
+        switch (op) {
+        case 0x12: req.cdb[0] = 0xF5; if (length == 32) toMemory(req); else wiiDiError_ = 0x052400; break;
+        case 0xA8: {
+            const uint32_t at = wiiDi_[3], size = wiiDi_[4];
+            req.cdb[0] = 0xE8; req.cdb[3] = uint8_t(wiiDi_[2]);
+            for (int b = 0; b < 4; b++) { req.cdb[4 + b] = uint8_t(at >> (24 - 8 * b)); req.cdb[8 + b] = uint8_t(size >> (24 - 8 * b)); }
+            if (size > length) wiiDiError_ = 0x052400; else toMemory(req);
+            break;
+        }
+        case 0xDA: req.cdb[0] = 0xDA; toMemory(req); break;
+        case 0xE0: wiiDi_[8] = wiiDiError_ ? wiiDiError_ : disc_.DiscIn() ? 0 : 0x023A00; success = true; break;
+        case 0xE3: case 0xAB: case 0xE4: success = true; break;
+        default: wiiDiError_ = 0x052000; break;
+        }
+        wiiDi_[7] &= ~1u;
+        status |= success ? 0x10u : 4u;
+        if (debug::Value("vwii.trace") || debug::Value("odd.trace"))
+            std::printf("[Wii DI] command %08x %08x %08x to %08x length %x control %x -> status %x error %06x\n", wiiDi_[2], wiiDi_[3],
+                        wiiDi_[4], wiiDi_[5], length, value, status, wiiDiError_);
+    }
+    if ((status & (status << 1) & 0x54) || (wiiDi_[1] & 6) == 6) intsrArm_ |= 1u << 18;
+}
+
 uint32_t Latte::Read32Impl(uint32_t paddr) {
+    if (bus_.CompatWindow()) {
+        if ((paddr & ~0x800000u) >= 0x0D006000u && (paddr & ~0x800000u) < 0x0D006028u) {
+            const unsigned i = (paddr & 63) / 4;
+            return wiiDi_[i] | (i == 1 && !disc_.DiscIn() ? 1u : 0u);
+        }
+        if (paddr == 0x0C000000u || paddr == 0x0C001008u || (paddr >= 0x0C00300Cu && paddr <= 0x0C003018u))
+            return wiiGx_.Read(paddr);
+        if (paddr >= 0x0D006814u && paddr < 0x0D00683Cu) {
+            const auto offset = paddr - 0x0D006814u;
+            return expansion_[offset / 0x14].Read32(offset % 0x14);
+        }
+        if (paddr >= 0x0C002000u && paddr < 0x0C002080u) return wiiVi_.Read(paddr & 127);
+        if (paddr >= 0x0C005020u && paddr <= 0x0C005028u) return dspi_.Read32(paddr);
+        const uint32_t shared = paddr & ~0x00800000u;
+        if (shared >= 0x0D000000u && shared < 0x0D000010u) return wiiIpc_.Read32(shared & 15);
+        if (shared == 0x0D000030u) return intsrAllPpc_[1];
+        if (shared == 0x0D000034u) return intmrAllPpc_[1];
+        if (paddr == 0x0D006434u) return siControl_;
+        if (paddr == 0x0D006438u) return siStatus_;
+        // The active-low reset switch is released. Bit 16 is a pin
+        // level only, separate from the interrupt sources and their mask.
+        if (paddr == 0x0C003000u) return WiiInterrupts() | 0x10000u;
+        if (paddr == 0x0C003004u) return piIntmrPpc_[1];
+    }
     if (__builtin_expect(AudioTraceOn(), 0) && IsAudioReg(paddr)) {
         static uint32_t n = 0, lastA = 0, rep = 0;
         if (paddr == lastA) rep++; else { if (rep > 3) std::printf("[AUD] ... %u more reads of %08x\n", rep - 3, lastA); rep = 0; lastA = paddr; }
@@ -366,7 +466,8 @@ uint32_t Latte::Read32Impl(uint32_t paddr) {
     case 0x0C005000: case 0x0C280000:
     case 0x0C005004: case 0x0C280004:
     case 0x0C005034: case 0x0C280034:
-    case 0x0C280044:
+    case 0x0C005038: case 0x0C280038:
+    case 0x0C280044: case 0x0C280048:
     case 0x0C005008: case 0x0C280008:
         return dspi_.Read32(paddr);
     // The other sound-output registers read back as written.
@@ -375,7 +476,8 @@ uint32_t Latte::Read32Impl(uint32_t paddr) {
     case 0x0C006C08: // AI_AISCNT (Audio Interface 48 kHz sample counter, Wii alias)
     case 0x0D006C08: // AI_TV_AISCNT (48 kHz sample counter)
     case 0x0D006C28: // AI_DRC_AISCNT (48 kHz sample counter)
-        return timer_.Value() / 40u;
+        // Exact 48 kHz from 1.8984375 MHz LT_TIMER: 1,898,437.5 / 48,000 = 10125 / 256.
+        return uint32_t((uint64_t(timer_.Value()) * 256u) / 10125u);
     case 0x0D006800: case 0x0D006804: case 0x0D006808: case 0x0D00680C: case 0x0D006810: // EXI0
         return exi_.Read32(paddr - 0x0D006800u);
     case 0x0D020000: case 0x0D020004: case 0x0D020008: // AES
@@ -402,7 +504,7 @@ uint32_t Latte::Read32Impl(uint32_t paddr) {
     case 0x0D8000E0: // LT_GPIO_OUT
     case 0x0D8000E8: // LT_GPIO_IN
     case 0x0D8000EC: case 0x0D8000F0: case 0x0D8000F4: // LT_GPIO_INTLVL, INTFLAG, INTMASK
-        gpio_.SetInput(0, !smc_.Line());
+        UpdatePowerPin();
         return gpio_.Read32(paddr - 0x0D8000C0u);
     case 0x0D8000DC: // LT_GPIO_ENABLE
     case 0x0D8000E4: // LT_GPIO_DIR
@@ -424,9 +526,21 @@ uint32_t Latte::Read32Impl(uint32_t paddr) {
         auto it = indirectRegs_.find(sel);
         return it != indirectRegs_.end() ? it->second : 0;
     }
+    case 0x0D80018C: {
+        // ASSUMPTION: during Wii IOS cache invalidation the low nibble
+        // reports the granted AHB master. Model synchronous arbitration.
+        uint32_t value = regs_[paddr];
+        if (!bus_.CompatWindow()) return value;
+        const uint32_t spare = regs_[0x0D800188];
+        const bool grant9 = (spare & 0x02010000) == 0x02000000 &&
+                            (regs_[0x0D800124] & 0x7C0) == 0x280 &&
+                            (regs_[0x0D800134] & 0x400);
+        return (value & ~0xFu) | (grant9 ? 9u : 0u);
+    }
     case 0x0D8B0850: // AHMN AHB flush busy bits (0 = all flushed/ready)
-    case 0x0D8B4228: // MEM_FLUSH_MASK (0 = flush complete)
         return 0;
+    case 0x0D8B4228: // Wii IOS polls the lower halfword for an acknowledgement.
+        return bus_.CompatWindow() ? regs_[paddr] : 0;
     default: {
         if (paddr >= 0x0D8B0900u && paddr < 0x0D8B4000u) {
             // AHMN MEM0/MEM1/MEM2 protection config registers: bit 31 = ready/done
@@ -443,6 +557,31 @@ uint32_t Latte::Read32Impl(uint32_t paddr) {
 
 void Latte::Write32(uint32_t paddr, uint32_t val) {
     Hold g(*this);
+    static const bool traceCompat = debug::Value("vwii.trace") != nullptr;
+    if (traceCompat && bus_.CompatWindow() && compatWrites_ < 100000 &&
+        paddr != 0x0D8B4228u && paddr != 0x0D800014u && paddr != 0x0D800038u &&
+        (paddr < 0x0D010000u || paddr >= 0x0D040000u || compatWrites_ < 2000)) {
+        if ((paddr == 0x0D000000u || paddr == 0x0D800008u) && val >= 0x10000000u && val < 0x14000000u) {
+            const auto cmd = bus_.Read32(val), request = bus_.Read32(val + 12);
+            if (paddr == 0x0D000000u && (cmd == 1 || (cmd == 6 && (request == 3 || request == 7 || request == 9)))) {
+                const uint32_t addr = cmd == 1 ? request : bus_.Read32(val + 16);
+                if (const auto* path = bus_.GetPhysPtr(addr, 72)) {
+                    if (cmd == 6 && (request == 3 || request == 9)) path += 6;
+                    if (*path == '/') {
+                        char name[65]{};
+                        for (unsigned i = 0; i < 64 && path[i]; ++i)
+                            name[i] = path[i] >= 32 && path[i] < 127 ? char(path[i]) : '?';
+                        std::printf("[Wii FS] %08x %s\n", val, name);
+                    }
+                }
+            }
+            std::printf("[Wii IPC] %s %08x cmd=%x result=%08x fd=%x request=%x\n",
+                        paddr == 0x0D000000u ? "send" : "recv", val, bus_.Read32(val),
+                        bus_.Read32(val + 4), bus_.Read32(val + 8), bus_.Read32(val + 12));
+        }
+        ++compatWrites_;
+        std::printf("[Wii] %08x <- %08x irq %08x mask %08x\n", paddr, val, intsrArm_, intmrArm_);
+    }
     if (__builtin_expect(AudioFormatOn(), 0) && IsAudioReg(paddr) && (paddr & 0xFFFFFF00u) != 0x0C005000u) {
         // audio.format: a sound register takes a new value. Left out: the mailboxes, the control register (its
         // interrupt bits change every period) and the address bits of the address registers.
@@ -465,6 +604,57 @@ void Latte::Write32(uint32_t paddr, uint32_t val) {
         ((paddr >= 0x0D000250u && paddr < 0x0D000270u) ||
          (paddr >= 0x0D000440u && paddr < 0x0D000470u && (paddr & 0xFu) >= 0x8u))) {
         std::printf("[I2C-PPC WR] 0x%08x <- 0x%08x\n", paddr, val);
+    }
+    if (bus_.CompatWindow()) {
+        if ((paddr & ~0x800000u) >= 0x0D006000u && (paddr & ~0x800000u) < 0x0D006028u) {
+            WriteWiiDi((paddr & 63) / 4, val);
+            return;
+        }
+        if (paddr == 0x0C000000u || paddr == 0x0C001008u || (paddr >= 0x0C00300Cu && paddr <= 0x0C003018u)) {
+            wiiGx_.Write(paddr, val);
+            return;
+        }
+        if (paddr >= 0x0D006814u && paddr < 0x0D00683Cu) {
+            const auto offset = paddr - 0x0D006814u;
+            if (expansion_[offset / 0x14].Write32(offset % 0x14, val)) intsrArm_ |= 1u << 20;
+            return;
+        }
+        if (paddr >= 0x0C002000u && paddr < 0x0C002080u) {
+            wiiVi_.Write(paddr & 127, val);
+            return;
+        }
+        if (paddr >= 0x0C005020u && paddr <= 0x0C005028u) {
+            dspi_.Write32(paddr, val);
+            return;
+        }
+        const uint32_t shared = paddr & ~0x00800000u;
+        if (shared >= 0x0D000000u && shared < 0x0D000010u) {
+            wiiIpc_.Write32(shared & 15, val);
+            if (wiiIpc_.ArmLine(0)) intsrArm_ |= 0x80000000u;
+            if (wiiIpc_.PpcLine(0)) intsrAllPpc_[1] |= 0x40000000u;
+            return;
+        }
+        if (shared == 0x0D000030u) {
+            intsrAllPpc_[1] &= ~val;
+            if (wiiIpc_.PpcLine(0)) intsrAllPpc_[1] |= 0x40000000u;
+            return;
+        }
+        if (shared == 0x0D000034u) { intmrAllPpc_[1] = val; return; }
+        if (paddr == 0x0D006434u) {
+            // The Wii U has no wired GameCube pads. A serial transfer to
+            // any of the four sockets completes with a no-response error.
+            const uint32_t pending = siControl_ & 0x80000000u & ~val;
+            siControl_ = (val & 0x487F7F06u) | pending;
+            if (val & 1) {
+                const unsigned channel = (val >> 1) & 3;
+                siStatus_ |= 0x08000000u >> (8 * channel);
+                siControl_ |= 0xA0000000u; // TCINT and COMERR, TSTART cleared
+            }
+            return;
+        }
+        if (paddr == 0x0D006438u) { siStatus_ &= ~val; return; }
+        if (paddr == 0x0C003000u) { piIntsrPpc_[1] &= ~val; return; }
+        if (paddr == 0x0C003004u) { piIntmrPpc_[1] = val; return; }
     }
     // Espresso PI per-core interrupt controllers (0x0C000078..0x0C00008F)
     if (paddr >= 0x0C000078u && paddr < 0x0C000090u) {
@@ -523,6 +713,8 @@ void Latte::Write32(uint32_t paddr, uint32_t val) {
         uint32_t off = paddr & 0xFFu;
         { static const bool t = debug::Value("usb.trace") != nullptr; static uint32_t n = 0; if (t && n++ < 600u) std::printf("[USB] OHCI %08x write %02x = %08x\n", paddr & ~0xFFu, off, val); }
         if (lateTrace_) { lateTrace_--; lateLast_ = 0; std::printf("[LATE] OHCI %08x write = %08x\n", paddr, val); }
+        if (traceCompat && bus_.CompatWindow() && (off == 4 || (off == 8 && (val & 9))))
+            std::printf("[Wii OHCI] %08x <- %08x ctrl=%08x\n", paddr, val, ohci_[OhciIndex(paddr)].Read32(4));
         ohci_[OhciIndex(paddr)].Write32(off, val);
         return;
     }
@@ -565,6 +757,10 @@ void Latte::Write32(uint32_t paddr, uint32_t val) {
         return;
     }
     switch (paddr) {
+    case 0x0C006C00: case 0x0D006C00:
+        if (bus_.CompatWindow()) dspi_.SetWiiDmaRate32((val & 0x40u) != 0);
+        regs_[paddr] = val;
+        return;
     // The DSP's mailbox and control register, and the sound-output registers.
     case 0x0C005000: case 0x0C280000:
     case 0x0C005030: case 0x0C280030: case 0x0C280050:
@@ -600,6 +796,7 @@ void Latte::Write32(uint32_t paddr, uint32_t val) {
     case 0x0D800038: // Write-1-to-clear
     case 0x0D800470: // LT_INTSR_ALLX_ARM_0 (Write-1-to-clear)
         intsrArm_ &= ~val;
+        if (bus_.CompatWindow() && wiiIpc_.ArmLine(0)) intsrArm_ |= 0x80000000u;
         return;
     case 0x0D80003C:
         intmrArm_ = val;
@@ -627,7 +824,7 @@ void Latte::Write32(uint32_t paddr, uint32_t val) {
     case 0x0D8000E4: // LT_GPIO_DIR
     case 0x0D8000E0: // LT_GPIO_OUT
     case 0x0D8000EC: case 0x0D8000F0: case 0x0D8000F4: // LT_GPIO_INTLVL, INTFLAG, INTMASK
-        gpio_.SetInput(0, !smc_.Line());
+        UpdatePowerPin();
         gpio_.Write32(paddr - 0x0D8000C0u, val);
         return;
     case 0x0D8001EC: // LT_OTPCMD
@@ -688,8 +885,12 @@ void Latte::Write32(uint32_t paddr, uint32_t val) {
         indirectRegs_[sel] = val;
         return;
     }
-    case 0x0D8B4228: // MEM_FLUSH_MASK: writing bit 16 triggers AHB/MEM flush, hardware clears bit 16 immediately when done
-        regs_[paddr] = val & ~0x00010000u;
+    case 0x0D8005B4: // LT_CAMCOMPAT. ASSUMPTION: bit 0 enables the compatible bus window.
+        bus_.SetCompatWindow((val & 1) != 0);
+        regs_[paddr] = val;
+        return;
+    case 0x0D8B4228: // MEM_AHMFLUSH_REQ / ACK. Host DMA is coherent, so completion is immediate.
+        regs_[paddr] = val >> 16; // request clears on completion, ACK follows the last mask
         return;
     default: {
         uint32_t prev = regs_[paddr];
@@ -705,10 +906,21 @@ void Latte::Write32(uint32_t paddr, uint32_t val) {
             }
             if (!(prev & 0x10u) && (val & 0x10u)) {
                 std::printf("[LATTE] *** ESPRESSO POWERPC RELEASED FROM RESET! ***\n");
-                espressoAwake_ = true;
+                // LT_TIMER follows Starbuck until a core can actually supply timebase ticks.
                 if (threaded_) { deferred_.push_back(1); deferredPending_.store(true); }
-                else if (espressoResetCb_) espressoResetCb_();
+                else espressoAwake_ = espressoResetCb_ && espressoResetCb_();
             } else if ((prev & 0x10u) && !(val & 0x10u)) {
+                // Approximate the compatibility USB reset boundary during IOS reload.
+                // Discard schedules owned by the old IOS before its RAM is reused.
+                if (bus_.CompatWindow() && !(val & 0x20u)) {
+                    // The old process may leave PI FIFO abort asserted.
+                    wiiGx_.ResetFifo();
+                    compatWrites_ = 0; // bound the trace separately for each IOS boot
+                    ohci_[0].HardwareReset();
+                    ohci_[1].HardwareReset();
+                    remote_.RadioRestarted();
+                    intsrArm_ &= ~0x60u;
+                }
                 espressoAwake_ = false;
                 if (debug::Value("relaunch.trace")) lateTrace_ = 1500;
                 if (threaded_) { deferred_.push_back(2); deferredPending_.store(true); }

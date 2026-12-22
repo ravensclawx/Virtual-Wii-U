@@ -1,5 +1,6 @@
 // See flash.h.
 #include "gamepad/flash.h"
+#include "host/posix.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -34,7 +35,12 @@ void FlashImage::Save() {
     const std::string tmp = overlay_ + ".tmp";
     FILE* f = std::fopen(tmp.c_str(), "wb");
     dirty = false;                               // (cleared first: the GamePad's thread may write on)
-    if (f && std::fwrite(data.data(), 1, data.size(), f) == data.size() && std::fclose(f) == 0) std::rename(tmp.c_str(), overlay_.c_str());
+    if (f && std::fwrite(data.data(), 1, data.size(), f) == data.size() && std::fclose(f) == 0) {
+        if (host::ReplaceFileAtomic(tmp.c_str(), overlay_.c_str()) != 0) {
+            dirty = true;
+            std::fprintf(stderr, "[gamepad] could not replace %s\n", overlay_.c_str());
+        }
+    }
     else { if (f) std::fclose(f); dirty = true; std::fprintf(stderr, "[gamepad] could not write %s\n", overlay_.c_str()); }
 }
 

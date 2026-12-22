@@ -1,13 +1,15 @@
 #pragma once
 #include <array>
+#include "host/platform.h"
 #include <atomic>
 #include <cstdint>
-#include <os/lock.h>
 #include <vector>
 #include <functional>
 #include <string>
 #include <unordered_map>
 #include "console/latte/nand.h"
+#include "console/latte/wii_vi.h"
+#include "console/latte/wii_gx.h"
 #include "console/latte/sdhci.h"
 #include "console/wifi.h"
 #include "console/latte/gpu/gpu.h"
@@ -62,16 +64,16 @@ public:
         void lock() {
             const void* me = Self();
             if (owner_.load(std::memory_order_relaxed) == me) { depth_++; return; }
-            os_unfair_lock_lock(&l_);
+            l_.lock();
             owner_.store(me, std::memory_order_relaxed);
             depth_ = 1;
         }
         void unlock() {
-            if (--depth_ == 0) { owner_.store(nullptr, std::memory_order_relaxed); os_unfair_lock_unlock(&l_); }
+            if (--depth_ == 0) { owner_.store(nullptr, std::memory_order_relaxed); l_.unlock(); }
         }
     private:
         static const void* Self() { static thread_local char t; return &t; }
-        os_unfair_lock l_ = OS_UNFAIR_LOCK_INIT;
+        host::UnfairLock l_;
         std::atomic<const void*> owner_{nullptr};
         uint32_t depth_ = 0;
     };
@@ -81,7 +83,7 @@ public:
         ~Hold() { if (on) h.lock_.unlock(); }
     };
     // Set by the main loop while no other thread is inside the hardware model.
-    void SetThreaded(bool on) { threaded_ = on; }
+    void SetThreaded(bool on) { threaded_ = on; wiiGx_.SetThreaded(on); }
     // With Starbuck on its own thread, a reset or release of the main processor is carried out by
     // the main loop (it owns the Espresso cores), not from inside Starbuck's register write.
     bool DeferredPending() const { return deferredPending_.load(std::memory_order_seq_cst); }
@@ -102,7 +104,12 @@ public:
 
     uint32_t Read32(uint32_t paddr);
     void Write32(uint32_t paddr, uint32_t val);
+    void WiiGather(unsigned bytes, uint32_t value) { Hold g(*this); wiiGx_.Gather(bus_, bytes, value); }
     void WriteGather(uint32_t core, uint32_t size, uint32_t val);
+    uint64_t WiiRefreshes() { Hold g(*this); return wiiVi_.Refreshes(); }
+    uint64_t WiiDisplayCopies() { Hold g(*this); return wiiGx_.DisplayCopies(); }
+    WiiVi VideoInterface() { Hold g(*this); return wiiVi_; }
+    void SetAramCountHigh(uint16_t high) { Hold g(*this); dspi_.SetAramCountHigh(high); }
     // DSP -> CPU mailbox low half was read: the mail is taken.
     void ConsumeDspMail() { Hold g(*this); dspi_.ConsumeMail(); }
     void UpdateDspIrq() {
@@ -132,7 +139,7 @@ public:
     // Latte PPC <-> Starbuck Hardware IPC Mailboxes (0x0D800400..0x0D80042F, Cores 0..2)
 
     // Full-system Espresso PPC hooks
-    void SetEspressoResetCallback(std::function<void()> cb) { espressoResetCb_ = std::move(cb); }
+    void SetEspressoResetCallback(std::function<bool()> cb) { espressoResetCb_ = std::move(cb); }
     void SetEspressoHaltCallback(std::function<void()> cb) { espressoHaltCb_ = std::move(cb); }
     // The console's power: what the clock chip and the power controller keep while it is off, and whether the
     // clock chip has taken it away.
@@ -149,7 +156,7 @@ public:
     bool PowerDrh(const std::string& firmware, const std::string& flash);
     void PressSync() { Hold g(*this); bt_.PressSync(); }
     // The console's POWER button, pressed while it runs: the power controller reports it (console/smc.h).
-    void PressPower() { Hold g(*this); smc_.Event(0x40); }
+    void PressPower();
     // EJECT is seen by the power controller and, by assumption, works the drive itself.
     void PressEject() { Hold g(*this); smc_.Event(0x20); TheDiscSlot().Eject(); }
     // The console's GamePad picture output is wired to the GamePad host chip's video input. The host hands over
@@ -160,6 +167,7 @@ public:
     void SetDrhCaptureCallback(std::function<bool(std::vector<uint8_t>&)> cb) { drhCaptureCb_ = std::move(cb); }
     // The television behind the HDMI output takes six-channel PCM (a setting; before the console runs).
     void SetTvSurround(bool on) { hdmi_.surround = on; }
+    void SetCustomNetwork(bool on) { sd1Wifi_.SetCustomNetwork(on); }
     using AudioBlock = DspInterface::AudioBlock; // 3 ms of stereo BE16
     using TvBlock = DspInterface::TvBlock;       // 3 ms of two or six channels
     using AudioCallback = std::function<void(const TvBlock& tv, int tvChannels, const AudioBlock& pad)>;
@@ -217,6 +225,7 @@ private:
     // EXI0 (0x0D006800..0x0D006814): the clock chip and its memory on CS1
     Rtc rtc_;
     Exi exi_;
+    Exi expansion_[2];
 
     // Hardware AES-128-CBC DMA Engine (0x0D020000..0x0D020010)
     Aes aes_;
@@ -228,7 +237,21 @@ private:
 
     // Mailboxes between the Espresso cores and Starbuck (0x0D800400..0x0D80042F), and the debug-only reader of
     // what the software passes through them
-    Ipc ipc_;
+    void UpdatePowerPin();
+    uint32_t wiiPowerTicks_ = 0;
+    uint32_t siControl_ = 0, siStatus_ = 0;
+    uint32_t WiiInterrupts() const {
+        const bool si = (siControl_ & 0xC0000000u) == 0xC0000000u;
+        return piIntsrPpc_[1] | wiiGx_.Interrupts() | (wiiVi_.Irq() ? 0x100u : 0u) |
+               (si ? 8u : 0u) | ((intsrAllPpc_[1] & intmrAllPpc_[1]) ? 0x4000u : 0u);
+    }
+    WiiVi wiiVi_;
+    WiiGx wiiGx_;
+    std::array<uint32_t, 10> wiiDi_{};
+    uint32_t wiiDiError_ = 0;          // the drive's error for the last Wii command (key, code, qualifier)
+    void WriteWiiDi(unsigned index, uint32_t value);
+    unsigned compatWrites_ = 0;
+    Ipc ipc_, wiiIpc_;   // Hollywood has one mailbox pair, shared at 0D00 and 0D80
     IpcTrace ipcTrace_;
 
     // AHCI controller (0x0D160400..0x0D1605FF) with the disc drive on its port
@@ -246,7 +269,7 @@ private:
     uint32_t intmrLattePpc_[3] = {};
     uint32_t piIntsrPpc_[3] = {};
     uint32_t piIntmrPpc_[3] = {};
-    bool espressoAwake_ = false;
+    std::atomic<bool> espressoAwake_{false};
     uint32_t lateTrace_ = 0, lateLast_ = 0, lateLastVal_ = 0;
 public:
     bool relaunchArmed = false; // set once a title switch has begun (diagnostic traces key off it)
@@ -260,7 +283,7 @@ private:
     uint32_t Stored(uint32_t paddr, uint32_t val) { TraceRead(paddr, val); return val; }
     bool timeSlaved_ = false;
     uint64_t tbToLtAccum_ = 0;
-    std::function<void()> espressoResetCb_;
+    std::function<bool()> espressoResetCb_;
     std::function<void()> espressoHaltCb_;
     AudioCallback audioCb_;
     Ehci ehci_[3];

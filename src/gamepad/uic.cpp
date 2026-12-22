@@ -1,5 +1,5 @@
 // See uic.h.
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "gamepad/uic.h"
 #include <cstdio>
 #include <cstdlib>
@@ -24,7 +24,7 @@ struct Uic::Impl {
 
     /* Commands the firmware sends whose meaning is not known, or only in part. What is known is from the
        firmware's side alone (its sender functions at 0x1253a, 0x12dbc, 0x12f68, 0x1330a, 0x123a0, and who calls
-       them); the UIC's own program is not run.
+       them); the UIC's own program is not run. They are listed in PHILOSOPHY.md.
        - 0x0c, then 0x66 bytes: 4, then 32 groups of 3, then 2. The firmware's handler of the console's commands
          copies them from one of those (0x36d54), and many of the firmware's own states send a block of their own;
          at start it is all zeros. NOT KNOWN what it sets. Kept here, and nothing is done with it.

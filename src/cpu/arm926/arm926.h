@@ -81,9 +81,9 @@ public:
     bool TranslateAddress(uint32_t vaddr, bool isWrite, bool isInstr, uint32_t& outPaddr);
     // Debug only: the physical address behind a virtual one, without touching the fault registers.
     bool Probe(uint32_t vaddr, uint32_t& outPaddr) {
-        const uint32_t far = cp15Far_, dfsr = cp15Dfsr_;
+        const uint32_t savedFar = cp15Far_, savedDfsr = cp15Dfsr_;
         const bool ok = TranslateAddress(vaddr, false, false, outPaddr);
-        cp15Far_ = far; cp15Dfsr_ = dfsr;
+        cp15Far_ = savedFar; cp15Dfsr_ = savedDfsr;
         return ok;
     }
     uint8_t  MemRead8(uint32_t vaddr);
@@ -125,7 +125,14 @@ public:
     int32_t  jitCycleAdj = 0;        // cycles taken away to force an early exit
     uint32_t jitGen = 1;             // bumped whenever the address mapping may have changed
     uint32_t jitPad = 0;
-    uint32_t* jitLinkSite = nullptr; // exit branch that wants to be linked to its target block
+    uint8_t*  jitLinkSite = nullptr; // rel32 field of the exit jump that wants to be linked to its target block
+    uint32_t* jitSpsrPtr = &cpsr;    // active mode's SPSR (or &cpsr in USR/SYS), for inline MRS/MSR SPSR
+    void*     jitState = nullptr;    // owning cpu::ArmJit::State* while running compiled code
+    void (*jitAfterIo)(Arm926&) = nullptr; // called by JIT after MMIO writes / IRQ unmasking
+    bool BigEndian() const { return be_; }
+    bool CheckAccess() const { return checkAccess_; }
+    uint32_t CacheType() const { return cacheType_; }
+    friend class ArmJit;
     // Runs one ARM or Thumb instruction through the interpreter. True when control left the straight line.
     bool JitInterpret(uint32_t ins, uint32_t pc);
     // Raises a pending data abort for the instruction at `pc`. True when one was raised.
@@ -135,6 +142,17 @@ public:
 
     Arm926Bus& GetBus() { return bus_; }
     bool CheckAndTakeIrq();
+
+    // Hot banked/CP15 fields kept before tlb_ so JIT loads/stores reach them in one instruction.
+    std::array<uint32_t, 7> rUsr_{};  // R8..R14 for USR/SYS
+    uint32_t cp15Sctlr_ = 0;
+    uint32_t cp15Ttb_ = 0;            // c2 Translation Table Base
+    uint32_t cp15Dacr_ = 0;           // c3 Domain Access Control
+    uint32_t cp15Dfsr_ = 0;           // c5 Data Fault Status
+    uint32_t cp15Ifsr_ = 0;           // c5 Instruction Fault Status
+    uint32_t cp15Far_ = 0;            // c6 Fault Address
+    uint32_t cp15FcssePid_ = 0;       // c13 FCSE PID
+    uint32_t cp15ContextId_ = 0;      // c13 Context ID
 
     // 4096-entry direct-mapped software TLB (4 KB page granularity)
     // Translated code compares the tag with the address less its in-page bits, but keeps the low one
@@ -183,8 +201,18 @@ private:
     void St32(uint8_t* p, uint32_t v) const;
     void Undefined(uint32_t ins);
 
-    // Banked registers
-    std::array<uint32_t, 7> rUsr_{};  // R8..R14 for USR/SYS
+    void UpdateSpsrPtr() {
+        switch (cpsr & CPSR_MODE_MASK) {
+        case MODE_FIQ: jitSpsrPtr = &spsrFiq_; break;
+        case MODE_SVC: jitSpsrPtr = &spsrSvc_; break;
+        case MODE_ABT: jitSpsrPtr = &spsrAbt_; break;
+        case MODE_IRQ: jitSpsrPtr = &spsrIrq_; break;
+        case MODE_UND: jitSpsrPtr = &spsrUnd_; break;
+        default:       jitSpsrPtr = &cpsr;     break;
+        }
+    }
+
+    // Banked registers (rUsr_ is kept before tlb_ for short JIT offsets)
     std::array<uint32_t, 7> rFiq_{};  // R8..R14 for FIQ
     std::array<uint32_t, 2> rSvc_{};  // R13..R14 for SVC
     std::array<uint32_t, 2> rAbt_{};  // R13..R14 for ABT
@@ -192,16 +220,6 @@ private:
     std::array<uint32_t, 2> rUnd_{};  // R13..R14 for UND
 
     uint32_t spsrFiq_ = 0, spsrSvc_ = 0, spsrAbt_ = 0, spsrIrq_ = 0, spsrUnd_ = 0;
-
-    // CP15 state (ARM926EJ-S)
-    uint32_t cp15Sctlr_;
-    uint32_t cp15Ttb_ = 0;            // c2 Translation Table Base
-    uint32_t cp15Dacr_ = 0;           // c3 Domain Access Control
-    uint32_t cp15Dfsr_ = 0;           // c5 Data Fault Status
-    uint32_t cp15Ifsr_ = 0;           // c5 Instruction Fault Status
-    uint32_t cp15Far_ = 0;            // c6 Fault Address
-    uint32_t cp15FcssePid_ = 0;       // c13 FCSE PID
-    uint32_t cp15ContextId_ = 0;      // c13 Context ID
 
     void NoteTlbFill(uint32_t index, const TlbEntry& before) {
         if (before.vpage == 0xFFFFFFFFu) tlbUsed_[tlbUsedN_++] = uint16_t(index); // at most once per entry

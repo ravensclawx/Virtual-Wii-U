@@ -1,5 +1,5 @@
 // See lcd.h.
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "gamepad/lcd.h"
 #include "gamepad/video_decoder.h"
 #include <cstdio>

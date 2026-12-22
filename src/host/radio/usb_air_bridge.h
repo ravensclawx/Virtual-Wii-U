@@ -1,6 +1,6 @@
 #pragma once
 // Clean bridge between Virtual Wii U's DRH Wi-Fi chip model (DrhWifi) and a real
-// macOS userspace USB Wi-Fi 5 GHz SoftAP (RadioDevice + SoftAp).
+// userspace USB Wi-Fi 5 GHz SoftAP (RadioDevice + SoftAp).
 #include "host/radio/radio_device.h"
 #include "host/radio/softap.h"
 #include <atomic>
@@ -56,10 +56,7 @@ public:
     // Called by DrhWifi::AirPoll() to drain station join/leave and RX Ethernet frames.
     bool PollEvent(UsbAirEvent& out);
 
-    // Called by DrhWifi::TimeTick() to lock DRH's Event(82) TSF to live hardware TSF microseconds.
-    uint64_t ReadTsfUs();
-
-    // Smooth, zero-USB-overhead estimate of live hardware REG_TSFTR microseconds (calibrated from ReadTsfUs()).
+    // Interpolate the hardware clock without doing USB I/O on guest threads.
     uint64_t EstimatedTsfUs();
 
     // Jitter-free guest-clock-domain TSF anchored by scheduler.cpp to hardware REG_TSFTR.
@@ -114,6 +111,9 @@ private:
     uint64_t txQueueDrops_ = 0;
 
     // Crystal-locked hardware TSF estimator (calibrated from REG_TSFTR, interpolated via steady_clock)
+    void CalibrateTsf();
+    std::thread clockThread_;
+    std::condition_variable clockCv_;
     std::atomic<bool> tsfCalibrated_{false};
     std::atomic<int64_t> tsfOffsetUs_{0};
     std::atomic<uint64_t> lastEstTsfUs_{0};

@@ -1,7 +1,5 @@
 #include "host/storage/disk_image.h"
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "host/posix.h"
 
 namespace host {
 

@@ -1,6 +1,6 @@
 #pragma once
 // H.264 compression on the host, for a chip model whose encoder block is answered at its real interface and
-// whose compression is done here. The one user is the DRH's encoder (console/drh/video.h).
+// whose compression is done here (rule 4 of PHILOSOPHY.md). The one user is the DRH's encoder (console/drh/video.h).
 //
 // STAND-IN: the compression is done by x264 carrying the GamePad patch (third_party/x264-drh-mode.patch, GPL;
 // tools/build_x264_drh.sh builds it). The build takes it in when it is there (VIRTUAL_WII_U_X264_DRH); without it

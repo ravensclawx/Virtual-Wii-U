@@ -1,6 +1,6 @@
 #pragma once
 // Realtek RTL8822BU (5 GHz / 2.4 GHz 802.11ac/n SoftMAC USB Wi-Fi) userspace driver.
-// Supports Netgear A6150 (0846:9055) and all standard RTL8822BU USB VID:PIDs over macOS IOKit.
+// Supports Netgear A6150 (0846:9055) and all standard RTL8822BU USB VID:PIDs over libusb.
 #include "host/radio/radio_device.h"
 #include "host/radio/usb_transport.h"
 #include <atomic>
@@ -85,7 +85,7 @@ private:
     std::mutex rxCbMutex_;
     RxCallback rxCb_;
 
-    // USB pipes (1-based IOKit pipeRef)
+    // USB pipes (1-based pipeRef)
     uint8_t pipeIn_ = 0;
     uint8_t outPipes_[4] = {};
     int numOutPipes_ = 0;

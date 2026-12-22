@@ -642,7 +642,7 @@ void BcmSdio::ExecuteCommand(uint16_t cmdReg, uint16_t xferMode) {
         if (func == 2) {
             if (write) {
                 std::vector<uint8_t> frame(totalBytes);
-                for (uint32_t i = 0; i < totalBytes; i++) frame[i] = bus_.Read8(sdmaAddr_ + i);
+                bus_.DmaRead(sdmaAddr_, frame.data(), totalBytes);
                 HandleSdpcmTx(frame);
             } else {
                 if (!rxQueue_.empty()) {

@@ -1,4 +1,4 @@
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include <cstdlib>
 #include "cpu/powerpc/cpu.h"
 #include "cpu/powerpc/interp_bits.h"
@@ -315,7 +315,13 @@ void EspressoCore::ExecInsn(uint32_t insn) {
         ExecOp63(insn);
         break;
     default:
-        std::printf("[PPC%u] Unhandled primary opcode %u (insn=0x%08x) at PC=0x%08x\n", coreId_, op, insn, pc);
+        // A fault in the exception vector can repeat indefinitely.
+        // Bound diagnostics without changing program exception delivery.
+        static thread_local unsigned reported = 0;
+        if (reported < 64) {
+            std::printf("[PPC%u] Unhandled primary opcode %u (insn=0x%08x) at PC=0x%08x\n", coreId_, op, insn, pc);
+            if (++reported == 64) std::printf("[PPC] Further primary opcode diagnostics suppressed on this thread\n");
+        }
         RaiseException(EXC_PROGRAM, 0x00080000u);
         break;
     }
@@ -579,7 +585,8 @@ void EspressoCore::ExecOp31(uint32_t insn) {
     }
     case 371: { // mftb
         uint32_t tbr = ((insn >> 16) & 31u) | (((insn >> 11) & 31u) << 5);
-        gpr[rd] = (tbr == 269) ? uint32_t(tb >> 32) : uint32_t(tb & 0xFFFFFFFFu);
+        uint64_t t = ReadTimeBase();
+        gpr[rd] = (tbr == 269) ? uint32_t(t >> 32) : uint32_t(t & 0xFFFFFFFFu);
         break;
     }
     case 407: case 439: { // sthx / sthux

@@ -1,6 +1,7 @@
 // See gamepad.h. The GamePad inside the emulator's process: its thread, its power, and the hand-over of screen,
 // sound and input.
-#include "debug/debug.h"
+#include "debug/switches.h"
+#include "host/platform.h"
 #include "gamepad/gamepad.h"
 #include "air/air.h"
 #include "air/world_clock.h"
@@ -35,7 +36,7 @@ constexpr int kSlice = 100000;          // under a millisecond at a time, so the
 // ---- what outlives a restart of the system chip
 FlashImage g_flash;                     // the flash chip's contents
 std::string g_dir;                      // the folder of the GamePad's system files
-std::string g_tagPath;                  // the tag on the reader ("" none)
+std::shared_ptr<TagImage> g_tag;        // held across chip restarts
 bool g_paced = true;
 double g_onAfter = 0;
 int g_startMode = 0;
@@ -45,7 +46,7 @@ std::thread g_thread; bool g_started = false;
 std::atomic<bool> g_stop{ false }, g_tagChanged{ false };
 std::atomic<int> g_special{ -1 };
 std::atomic<unsigned long long> g_cycles{ 0 };
-std::mutex g_lock;                      // guards: g_want, g_screen, g_tagPath
+std::mutex g_lock;                      // guards: g_want, g_screen, g_tag
 UicInput g_want;
 std::atomic<uint64_t> g_screenGeneration{0};
 bool g_screenPowered = false; // Published with g_screen under g_lock.
@@ -83,7 +84,7 @@ struct Powered {
             std::fprintf(stderr, ")\n");
         };
         std::lock_guard<std::mutex> hold(g_lock);
-        if (!g_tagPath.empty()) nfc.Tag(g_tagPath.c_str());
+        nfc.Tag(g_tag);
     }
     ~Powered() { air_clear(AIR_STATION); }
 };
@@ -93,6 +94,8 @@ struct Pace { double wallOff = 0, airOff = 0, worldOff = 0, reported = 0; bool w
 Pace g_pace;
 bool g_powerReleased = false;
 
+// A sleep of about this long (std::this_thread::sleep_for: on Windows usleep below a millisecond does not sleep).
+void NapMicroseconds(double us) { std::this_thread::sleep_for(std::chrono::microseconds(static_cast<long long>(us))); }
 double HostMicroseconds() { timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec * 1e6 + ts.tv_nsec / 1e3; }
 
 void PowerOff() { g_on.reset(); }
@@ -119,8 +122,10 @@ void KeepPace(long long cycles) {
         if (!pc.airHave) { pc.airHave = true; pc.airOff = emu - double(at); }
         const double net = emu - pc.airOff;
         sta.Horizon(uint64_t(net)); sta.Poll(); sta.Time(at, atHost);
-        int waited = 0;
-        while (double(at) <= net && waited < 20000 && !g_stop.load()) { usleep(200); waited += 200; sta.Poll(); sta.Time(at, atHost); }
+        // Waited time is read from the host's clock: a sleep can be far longer or shorter than asked
+        // (Windows rounds short sleeps to nothing or to its timer tick).
+        double waited = 0; const double w0 = HostMicroseconds();
+        while (double(at) <= net && waited < 20000 && !g_stop.load()) { NapMicroseconds(200); waited = HostMicroseconds() - w0; sta.Poll(); sta.Time(at, atHost); }
         const double behind = double(at) - net;
         const uint64_t latest = air_latest_time();
         const double trueBehind = latest ? double(latest) - net : behind;
@@ -160,8 +165,8 @@ void KeepPace(long long cycles) {
     pc.airHave = false;
     if (world_clock_us()) {
         if (!pc.worldHave) { pc.worldHave = true; pc.worldOff = emu - double(world_clock_us()); }
-        int waited = 0;
-        while (emu - pc.worldOff > double(world_clock_us()) && waited < 20000 && !g_stop.load()) { usleep(200); waited += 200; }
+        double waited = 0; const double w0 = HostMicroseconds();
+        while (emu - pc.worldOff > double(world_clock_us()) && waited < 20000 && !g_stop.load()) { NapMicroseconds(200); waited = HostMicroseconds() - w0; }
         if (double(world_clock_us()) - (emu - pc.worldOff) > 200000) pc.worldOff = emu - double(world_clock_us());
         pc.wallHave = false;
         return;
@@ -171,7 +176,7 @@ void KeepPace(long long cycles) {
     if (!pc.wallHave) { pc.wallHave = true; pc.wallOff = emu - host; }
     double ahead = emu - pc.wallOff - host;
     if (ahead < -200000) { pc.wallOff = emu - host; ahead = 0; }
-    if (ahead > 500) usleep(useconds_t(ahead));
+    if (ahead > 500) NapMicroseconds(ahead);
 }
 
 std::mutex g_cameraLock;
@@ -267,7 +272,7 @@ void TakeScreen() {
     if (g_on->uic.poweredOff) std::fill(fb.begin(), fb.end(), 0u); else g_on->soc.Screen().Render(fb.data());
     // The backlight (the screen driver chip's, i2c.cpp). ASSUMPTION: the light is in proportion to the duty the
     // firmware sets. How bright the brightest setting the firmware uses (Screen Brightness 5, duty 0xB7) is in
-    // absolute terms is not known; a choice of ours: it is shown at the Mac's full brightness, like the
+    // absolute terms is not known; a choice of ours: it is shown at the host's full brightness, like the
     // television's picture, and a lower duty as its share of that (gamma 2.2).
     const int light = g_on->uic.poweredOff ? 0 : g_on->soc.ScreenLight();
     constexpr int kBrightest = 0xB7;
@@ -315,8 +320,8 @@ void TakeScreen() {
 }
 
 void Thread() {
-    pthread_setname_np("GamePad");
-    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    host::SetThreadName("GamePad");
+    host::SetThreadInteractive();
     // The person switches the GamePad on a little after the console (g_onAfter, seconds of the console's time).
     // Why not at the same moment: this model of the GamePad is ready to join 0.6 s after its power comes on, far
     // sooner than a real one (flash reads, the Wi-Fi chip's start-up and its joining take no time here), and the
@@ -332,7 +337,7 @@ void Thread() {
     } else {
         {
             const double after = g_onAfter * 1e6, t0 = HostMicroseconds();
-            while (!g_stop.load() && double(world_clock_us()) < after && !(world_clock_us() == 0 && HostMicroseconds() - t0 > 3e6)) usleep(1000);
+            while (!g_stop.load() && double(world_clock_us()) < after && !(world_clock_us() == 0 && HostMicroseconds() - t0 > 3e6)) NapMicroseconds(1000);
         }
         PowerOn(g_startMode);
     }
@@ -350,7 +355,7 @@ void Thread() {
         if (sp >= 0) uic.PressSpecial(sp);
         if (g_tagChanged.exchange(false)) {
             std::lock_guard<std::mutex> hold(g_lock);
-            g_on->nfc.Tag(g_tagPath.empty() ? nullptr : g_tagPath.c_str());
+            g_on->nfc.Tag(g_tag);
         }
         if (uic.poweredOff) {
             // Off: nothing runs until POWER is pressed anew, or, in stand-by, until the Wi-Fi chip's filter lets
@@ -370,7 +375,7 @@ void Thread() {
                 std::fprintf(stderr, "[gamepad] woken by the console's wake packet\n");
                 start(Uic::kModeStandalone, 0);
             }
-            usleep(2000);
+            NapMicroseconds(2000);
         } else {
             g_on->soc.Run(kSlice);
             cyc += kSlice; g_cycles.store(static_cast<unsigned long long>(cyc));
@@ -508,10 +513,21 @@ bool ChargerIn() { std::lock_guard<std::mutex> hold(g_lock); return g_want.power
 void Battery(int level) { std::lock_guard<std::mutex> hold(g_lock); g_want.battery_level = uint8_t(std::clamp(level, 1, 6)); }
 int BatteryLevel() { std::lock_guard<std::mutex> hold(g_lock); return g_want.battery_level; }
 
-void Tag(const char* path) {
-    { std::lock_guard<std::mutex> hold(g_lock); g_tagPath = path ? path : ""; }
+bool Tag(const char* path, std::string* error) {
+    std::string why;
+    auto image = path ? TagImage::Load(path, why) : nullptr;
+    if (path && !image) {
+        if (error) *error = why;
+        else std::fprintf(stderr, "[nfc] %s\n", why.c_str());
+        return false;
+    }
+    std::lock_guard<std::mutex> hold(g_lock);
+    g_tag = std::move(image);
     g_tagChanged.store(true);
+    return true;
 }
+
+bool TagPresent() { std::lock_guard<std::mutex> hold(g_lock); return bool(g_tag); }
 
 uint64_t ScreenGeneration() { return g_screenGeneration.load(std::memory_order_acquire); }
 
@@ -532,7 +548,7 @@ void Camera(const uint8_t* rgbx) {
 bool MicrophoneOn() { return g_micOn.load(std::memory_order_relaxed); }
 void Microphone(const int16_t* samples, int count) {
     // Gentle 40 Hz DC-blocking high-pass filter + unity gain with a smooth soft-knee limiter above 24000.
-    // macOS CoreAudio already applies the user's Input Volume and Wii U Chat (Vidyo AGC + +6 dB DRC mix) applies
+    // The host already applies the user's input volume and Wii U Chat (Vidyo AGC + +6 dB DRC mix) applies
     // its own voice gain, so adding extra preamp gain causes normal speech to clip.
     static float hpPrevIn = 0.0f, hpPrevOut = 0.0f;
     constexpr float kKnee = 24000.0f;

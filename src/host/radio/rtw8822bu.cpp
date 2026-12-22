@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BSD-3-Clause
-// Realtek RTL8822BU userspace USB Wi-Fi driver for macOS (IOKit), derived from Realtek's
+// Realtek RTL8822BU userspace USB Wi-Fi driver (libusb), derived from Realtek's
 // BSD-3-Clause rtw88 hardware specification.
 #include "host/radio/rtw8822bu.h"
+#include "host/platform.h"
+#include "host/radio/rtw8822bu_ids.h"
 #include "host/radio/rtw8822b_tables.h"
 #include <algorithm>
 #include <chrono>
@@ -232,35 +234,20 @@ static const PwrCmd kPwrOffSeq[] = {
     {0xFFFF, PWR_CUT_ALL, PWR_INTF_ALL, PWR_CMD_END,   0x00, 0x00},
 };
 
-struct VidPidEntry {
-    uint16_t vid, pid;
-    const char* name;
-};
-
-static const VidPidEntry kRtw8822buDevices[] = {
-    {0x0846, 0x9055, "Netgear A6150 (RTL8822BU)"},
-    {0x0BDA, 0xB812, "Realtek RTL8822BU"},
-    {0x0BDA, 0xB82C, "Realtek RTL8822BU"},
-    {0x0BDA, 0xB81A, "Realtek RTL8822BU"},
-    {0x2357, 0x012D, "TP-Link Archer T3U (RTL8822BU)"},
-    {0x2357, 0x0138, "TP-Link Archer T3U Plus (RTL8822BU)"},
-    {0x2357, 0x0115, "TP-Link Archer T4U v3 (RTL8822BU)"},
-    {0x0B05, 0x1841, "ASUS USB-AC55 B1 (RTL8822BU)"},
-    {0x0B05, 0x184C, "ASUS USB-AC53 Nano (RTL8822BU)"},
-    {0x0B05, 0x19AA, "ASUS USB-AC58 (RTL8822BU)"},
-    {0x13B1, 0x0043, "Linksys WUSB6400M (RTL8822BU)"},
-    {0x2001, 0x331C, "D-Link DWA-182 D1 (RTL8822BU)"},
-    {0x2001, 0x331E, "D-Link DWA-181 (RTL8822BU)"},
-    {0x7392, 0xB822, "Edimax EW-7822ULC (RTL8822BU)"},
-    {0x7392, 0xC822, "Edimax EW-7822UTC (RTL8822BU)"},
-    {0x20F4, 0x808A, "TRENDnet TEW-808UBM (RTL8822BU)"},
-};
-
 uint32_t MaskShift(uint32_t mask) {
     return mask ? uint32_t(__builtin_ctz(mask)) : 0u;
 }
 
 void SleepUs(uint32_t us) {
+#ifdef _WIN32
+    // Windows can round every 1–100 us register delay up to a scheduler tick.
+    // Thousands of these delays during PHY setup otherwise take tens of seconds.
+    if (us <= 100) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(us);
+        while (std::chrono::steady_clock::now() < until) host::CpuRelax();
+        return;
+    }
+#endif
     std::this_thread::sleep_for(std::chrono::microseconds(us));
 }
 void SleepMs(uint32_t ms) {
@@ -1433,8 +1420,8 @@ void Rtw8822buDevice::SetRxCallback(RxCallback cb) {
 }
 
 void Rtw8822buDevice::RxLoop() {
-    pthread_setname_np("USB-WiFi-RX");
-    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    host::SetThreadName("USB-WiFi-RX");
+    host::SetThreadInteractive();
     std::vector<uint8_t> buf(16384);
     while (!stopRx_.load(std::memory_order_acquire) && usb_.IsOpen()) {
         const int n = usb_.BulkRead(pipeIn_, buf.data(), uint32_t(buf.size()), 50);

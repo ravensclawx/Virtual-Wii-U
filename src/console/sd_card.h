@@ -1,13 +1,13 @@
 #pragma once
-// An SD memory card for the console's front slot: how a high-capacity card (SDHC / SDXC, Physical Layer
+// An SD memory card for the console's front slot: how a memory card (SD / SDHC / SDXC, Physical Layer
 // Specification 2.00 and later) answers the commands on its bus, with its states, its registers and its
-// sectors, which are an image file on the Mac.
+// sectors, which are an image file on the host.
 //
-// STAND-IN: no particular card is modelled, and there is no controller chip or flash
+// STAND-IN (PHILOSOPHY.md rule 6): no particular card is modelled, and there is no controller chip or flash
 // behind the bus: every command is done at once and the card is never busy.
-// ASSUMPTIONS: the identity in the CID register is made up; every image is presented as a high-capacity
-// card (block addressing, CSD version 2) whatever its size, and a size that is not a multiple of 512 KiB is
-// cut down to one, as that is what the CSD can express; the card is ready at the first ACMD41 that names a
+// ASSUMPTIONS: the identity in the CID register is made up; images up to 2 GiB use byte addresses and
+// CSD version 1. Larger images use block addresses and CSD version 2. Only 512-byte sectors
+// are transferred. Capacity is rounded down to a whole 512 KiB; the card is ready at the first ACMD41 that names a
 // voltage; it offers the 3.3 V signalling of version 2.00 only (default and high speed, no UHS-I), and has
 // no SET_BLOCK_COUNT (CMD23), no lock (CMD42 does nothing) and no SPI mode. A file that cannot be written
 // is a card whose permanent write protection is set (and whose lock switch is down: the slot reports that).
@@ -27,6 +27,9 @@ public:
     bool HasImage() const { return disk_.IsOpen(); }
     bool WriteProtected() const { return disk_.ReadOnly(); }
     uint32_t Sectors() const { return sectors_; }
+
+    bool HighCapacity() const { return sectors_ > 0x400000u; }
+    uint32_t SectorAddress(uint32_t argument) const { return HighCapacity() ? argument : argument / 512; }
 
     // The card loses its supply: it starts again in the idle state.
     void PowerCycle();

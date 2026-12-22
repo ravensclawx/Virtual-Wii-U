@@ -10,6 +10,8 @@
 // of the chip's time at which the console gave them. The chip may be up to kMostBehind of its own time
 // behind the console; beyond that the console's side waits for it.
 #include "console/usb_device.h"
+#include "host/platform.h"
+#include "host/precise_sleep.h"
 #include "console/drh/soc.h"
 #include "console/drh/usb_function.h"
 #include "console/drh/video.h"
@@ -51,7 +53,7 @@ public:
         frac_ -= n * 9u;
         given_ += n;
         owed_.fetch_add(n, std::memory_order_release);
-        while (owed_.load(std::memory_order_relaxed) > kMostBehind && !stop_.load(std::memory_order_relaxed)) __asm__ volatile("yield");
+        while (owed_.load(std::memory_order_relaxed) > kMostBehind && !stop_.load(std::memory_order_relaxed)) host::CpuRelax();
         const bool up = pullUp_.load(std::memory_order_relaxed);
         if (up == up_) return 0;
         up_ = up;
@@ -64,44 +66,62 @@ public:
     // GamePad's firmware checks those stamps to a millisecond.
     void AudioIn(const uint8_t* be16, int frames) {
         Input in; in.at = given_; in.frames = frames; in.data.assign(be16, be16 + size_t(frames) * 4);
-        std::lock_guard<std::mutex> lk(q_); inputs_.push_back(std::move(in));
+        std::lock_guard<std::mutex> lk(q_); inputs_.push_back(std::move(in)); queued_.fetch_add(1, std::memory_order_release);
     }
     void VideoFrame(const uint8_t* rgbx, int stride) {
         Input in; in.at = given_; in.picture = true; in.stride = stride;
         if (rgbx) in.data.assign(rgbx, rgbx + size_t(stride) * 480);
-        std::lock_guard<std::mutex> lk(q_); inputs_.push_back(std::move(in));
+        std::lock_guard<std::mutex> lk(q_); inputs_.push_back(std::move(in)); queued_.fetch_add(1, std::memory_order_release);
     }
-    bool Encoding() { Hold g(*this); return soc_.Video().Encoding(); }
+    bool Encoding() { return encoding_.load(std::memory_order_acquire); }
     uint64_t GivenUs() const { return given_ / 108u; }
 
-    void OnBusReset() override { Hold g(*this); soc_.Usb().BusReset(); newAddress_ = -1; for (auto& a : in_) a.clear(); std::fill(std::begin(outPos_), std::end(outPos_), 0u); }
+    void OnBusReset() override { Hold g(*this); soc_.Usb().BusReset(); newAddress_ = -1; for (auto& a : in_) a.clear(); std::fill(std::begin(outPos_), std::end(outPos_), 0u); SyncUsbFlags(); }
     void OnSuspend(bool suspended) override { Hold g(*this); soc_.Usb().Suspend(suspended); }
     int RawSetup(const uint8_t s[8]) override {
         Hold g(*this);
         in_[0].clear(); outPos_[0] = 0;
         newAddress_ = (s[0] == 0x00 && s[1] == 0x05) ? (s[2] & 0x7F) : -1;   // the bus address changes after the status stage
         soc_.Usb().Setup(s);
+        SyncUsbFlags();
         return 8;
     }
     int RawControlIn(uint8_t* buf, int maxLen) override {
+        if (in_[0].empty() && !(inActiveMask_.load(std::memory_order_acquire) & 1u)) return kNak;
         Hold g(*this);
         const int n = Collect(0, buf, maxLen);
         if (n >= 0 && newAddress_ >= 0) { address = uint8_t(newAddress_); newAddress_ = -1; }
+        SyncUsbFlags();
         return n;
     }
-    int RawControlOut(const uint8_t* buf, int len) override { Hold g(*this); return Deliver(0, buf, len); }
-    int In(int ep, uint8_t* buf, int maxLen) override { Hold g(*this); return Collect(ep & 15, buf, maxLen); }
-    int Out(int ep, const uint8_t* buf, int len) override { Hold g(*this); return Deliver(ep & 15, buf, len); }
-    int IsoIn(int ep, uint8_t* buf, int maxLen) override {
-        if ((ep & 15) >= DrhUsbf::kEps) return 0;
+    int RawControlOut(const uint8_t* buf, int len) override { Hold g(*this); int r = Deliver(0, buf, len); SyncUsbFlags(); return r; }
+    int In(int ep, uint8_t* buf, int maxLen) override {
+        const int idx = ep & 15;
+        if (idx >= DrhUsbf::kEps) return kStall;
+        if (in_[idx].empty() && !(inActiveMask_.load(std::memory_order_acquire) & (1u << idx))) return kNak;
         Hold g(*this);
-        const int r = soc_.Usb().In(ep & 15, buf, maxLen);
+        int r = Collect(idx, buf, maxLen);
+        SyncUsbFlags();
+        return r;
+    }
+    int Out(int ep, const uint8_t* buf, int len) override { Hold g(*this); int r = Deliver(ep & 15, buf, len); SyncUsbFlags(); return r; }
+    int IsoIn(int ep, uint8_t* buf, int maxLen) override {
+        const int idx = ep & 15;
+        if (idx >= DrhUsbf::kEps) return 0;
+        if (!(inActiveMask_.load(std::memory_order_acquire) & (1u << idx))) return 0;
+        Hold g(*this);
+        const int r = soc_.Usb().In(idx, buf, maxLen);
+        SyncUsbFlags();
         return r < 0 ? 0 : r;
     }
 
 private:
     static constexpr uint64_t kStep = 27000;          // periods of the chip's 108 MHz clock: a quarter of a millisecond
     static constexpr uint64_t kMostBehind = 540000;   // 5 ms
+    // The least the thread runs the chip at once while the console keeps giving it time: each round of the console's
+    // loop gives it only a few dozen periods, and a step of that size was mostly taking and giving back the locks.
+    // (A step is shorter when an input falls due sooner, or when no more time has come for a while.)
+    static constexpr uint64_t kLeastStep = 3375;      // 31.25 microseconds
     // Takes the chip between two steps of its thread. The thread lets a waiting caller go first.
     struct Hold {
         DrhDevice& d;
@@ -109,36 +129,40 @@ private:
         ~Hold() { d.m_.unlock(); }
     };
     void Loop() {
-        pthread_setname_np("GamePad host chip");
-        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        host::SetThreadName("GamePad host chip");
+        host::SetThreadInteractive();
         uint32_t idle = 0;
         while (!stop_.load(std::memory_order_relaxed)) {
             const uint64_t owed = owed_.load(std::memory_order_acquire);
             uint64_t untilInput = ~0ull;
-            for (;;) {   // the console's inputs whose moment has come
+            while (queued_.load(std::memory_order_acquire)) {   // the console's inputs whose moment has come
                 Input in;
                 {
                     std::lock_guard<std::mutex> lk(q_);
                     if (inputs_.empty()) break;
                     if (inputs_.front().at > done_) { untilInput = inputs_.front().at - done_; break; }
-                    in = std::move(inputs_.front()); inputs_.pop_front();
+                    in = std::move(inputs_.front()); inputs_.pop_front(); queued_.fetch_sub(1, std::memory_order_relaxed);
                 }
                 std::lock_guard<std::mutex> lk(m_);
                 if (in.picture) soc_.VideoFrame(in.data.empty() ? nullptr : in.data.data(), in.stride);
                 else soc_.AudioIn(in.data.data(), in.frames);
             }
-            if (!owed) {
-                if (++idle < 4000u) __asm__ volatile("yield");
-                else std::this_thread::sleep_for(std::chrono::microseconds(100));
+            // Too little time to be worth a step: wait for more, briefly spinning, then sleeping (the console's side
+            // gives a quarter of a step every few microseconds, and the chip may be 5 ms behind). A short step is
+            // still made after a while, for when the console's time stands still.
+            if (!owed || (owed < kLeastStep && untilInput > owed && idle < 64u)) {
+                if (++idle < 16u) host::CpuRelax();
+                else host::PreciseSleep(std::chrono::microseconds(owed ? 30 : 100));
                 continue;
             }
             idle = 0;
             const uint64_t n = std::min({owed, kStep, untilInput});
-            while (waiting_.load(std::memory_order_relaxed)) __asm__ volatile("yield");
+            while (waiting_.load(std::memory_order_relaxed)) host::CpuRelax();
             {
                 std::lock_guard<std::mutex> lk(m_);
                 soc_.Run(n);
                 pullUp_.store(soc_.Usb().PullUp(), std::memory_order_relaxed);
+                SyncUsbFlags();
             }
             done_ += n;
             owed_.fetch_sub(n, std::memory_order_release);
@@ -147,14 +171,21 @@ private:
 
     struct Input { uint64_t at = 0; bool picture = false; int frames = 0, stride = 0; std::vector<uint8_t> data; };
     std::deque<Input> inputs_;   // under q_
+    std::atomic<uint32_t> queued_{0}; // inputs_.size(), read without q_
     std::mutex q_;
     uint64_t given_ = 0;         // the chip's time the console has reached (the console's thread)
     uint64_t done_ = 0;          // the chip's time the chip has reached (its own thread)
     DrhSoc soc_;
     std::mutex m_;
     std::atomic<int> waiting_{0};
+    void SyncUsbFlags() {
+        inActiveMask_.store(soc_.Usb().InActiveMask(), std::memory_order_release);
+        encoding_.store(soc_.Video().Encoding(), std::memory_order_release);
+    }
+
     std::atomic<uint64_t> owed_{0};
-    std::atomic<bool> pullUp_{false}, stop_{false};
+    std::atomic<uint32_t> inActiveMask_{0};
+    std::atomic<bool> pullUp_{false}, encoding_{false}, stop_{false};
     std::thread thread_;
     std::vector<uint8_t> none_;
     std::vector<uint8_t> in_[DrhUsbf::kEps];

@@ -1,4 +1,4 @@
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "console/latte/starbuck.h"
 #include "console/memory.h"
 #include "console/latte/latte.h"
@@ -171,6 +171,28 @@ uint32_t Starbuck::RunQuantum(uint32_t budget) {
         if (CheckAndTakeIrq()) { total++; continue; }
         if (total >= 128u && (hw.HasPpcPendingIRQ(0) || hw.HasPpcPendingIRQ(1) || hw.HasPpcPendingIRQ(2))) break;
 
+        // A Thumb RAM poll (ldr / cmp #0 / beq -8) whose next full turn
+        // leaves every register unchanged. Credit only complete turns in
+        // this slice, rechecking IRQs and the SRAM word on the next slice.
+        if (board_.CompatWindow() && hw.TimeSlavedActive() && budget - total >= 3 &&
+            (cpsr & (cpu::CPSR_T | cpu::CPSR_I | 0xF0000000)) == (cpu::CPSR_T | cpu::CPSR_Z | cpu::CPSR_C) &&
+            r[15] >= 0xFFFF0000u && (r[15] & 4095) <= 4090) {
+            const uint32_t pc = r[15];
+            const uint16_t load = board_.Read16(pc);
+            const unsigned dst = load & 7, base = (load >> 3) & 7;
+            const uint32_t data = r[base] + ((load >> 6) & 31) * 4;
+            uint32_t phys;
+            if ((load & 0xF800) == 0x6800 && dst != base && !r[dst] &&
+                board_.Read16(pc+2) == (0x2800 | dst << 8) && board_.Read16(pc+4) == 0xD0FC &&
+                data >= 0xFFFF0000u && !(data & 3) && Probe(pc, phys) && phys == pc &&
+                Probe(data, phys) && phys == data && !board_.Read32(data)) {
+                const unsigned skip = (budget - total) / 3 * 3;
+                instrCount += skip;
+                idleSkipped += skip;
+                total += skip;
+                break;
+            }
+        }
         // IOSU kernel idle loop: skip straight to the next alarm instead of spinning.
         if (AtIdleLoop()) {
             uint32_t rem = budget - total;

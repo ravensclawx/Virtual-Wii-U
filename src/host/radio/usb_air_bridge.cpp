@@ -1,10 +1,10 @@
 #include "host/radio/usb_air_bridge.h"
+#include "host/platform.h"
 #include "host/radio/rtw8822bu.h"
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <mach-o/dyld.h>
 #include <mutex>
 #include <pthread.h>
 
@@ -27,12 +27,13 @@ std::string UsbAirBridge::DefaultFirmwareDir() {
     namespace fs = std::filesystem;
     std::error_code ec;
 
-    // 1. Inside Virtual Wii U.app/Contents/Resources/firmware
-    char exePath[4096];
-    uint32_t len = sizeof(exePath);
-    if (_NSGetExecutablePath(exePath, &len) == 0) {
+    // 1. Resolve packaged firmware relative to the executable, independent of the launch directory.
+    if (const std::string exePath = host::ExecutablePath(); !exePath.empty()) {
         fs::path p = fs::weakly_canonical(fs::path(exePath), ec);
         if (!ec) {
+            const auto packaged = p.parent_path() / "firmware";
+            if (fs::is_regular_file(packaged / "rtw8822b_fw.bin", ec)) return packaged.string();
+
             fs::path bundleFw = p.parent_path().parent_path() / "Resources" / "firmware";
             if (fs::exists(bundleFw / "rtw8822b_fw.bin", ec)) return bundleFw.string();
             fs::path devFw = p.parent_path().parent_path() / "resources" / "firmware";
@@ -156,16 +157,27 @@ bool UsbAirBridge::Start(uint32_t locationId, std::string& error, const std::str
     lastEstTsfUs_.store(0, std::memory_order_release);
     guestTsfAnchored_.store(false, std::memory_order_release);
     guestTsfOffsetUs_.store(0, std::memory_order_release);
+    // Stop joins both workers before closing the radio. A TSF sample takes three
+    // USB requests (~9 ms on a VM), so never hold stateMutex_ or block TX for it.
+    CalibrateTsf();
     active_.store(true, std::memory_order_release);
+    clockThread_ = std::thread([this] {
+        host::SetThreadName("USB-WiFi-Clock");
+        std::unique_lock<std::mutex> lk(txMutex_);
+        while (!clockCv_.wait_for(lk, std::chrono::milliseconds(100), [this] { return txStop_; })) {
+            lk.unlock();
+            CalibrateTsf();
+            lk.lock();
+        }
+    });
     txThread_ = std::thread([this, apRaw] {
-        pthread_setname_np("USB-WiFi-TX");
-        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
-        auto nextCal = std::chrono::steady_clock::now();
+        host::SetThreadName("USB-WiFi-TX");
+        host::SetThreadInteractive();
         for (;;) {
             std::vector<uint8_t> pkt;
             {
                 std::unique_lock<std::mutex> lk(txMutex_);
-                txCv_.wait_until(lk, nextCal, [this] { return txStop_ || !txHiQueue_.empty() || !txQueue_.empty(); });
+                txCv_.wait(lk, [this] { return txStop_ || !txHiQueue_.empty() || !txQueue_.empty(); });
                 if (txStop_) break;
                 if (!txHiQueue_.empty()) {
                     pkt = std::move(txHiQueue_.front());
@@ -177,11 +189,6 @@ bool UsbAirBridge::Start(uint32_t locationId, std::string& error, const std::str
             }
             if (!pkt.empty()) {
                 apRaw->SendEthernet(pkt.data(), pkt.size());
-            }
-            const auto now = std::chrono::steady_clock::now();
-            if (now >= nextCal) {
-                ReadTsfUs();
-                nextCal = now + std::chrono::milliseconds(100);
             }
         }
     });
@@ -196,6 +203,8 @@ void UsbAirBridge::Stop() {
         txStop_ = true;
     }
     txCv_.notify_all();
+    clockCv_.notify_all();
+    if (clockThread_.joinable()) clockThread_.join();
     if (txThread_.joinable()) txThread_.join();
     {
         std::lock_guard<std::mutex> lk(txMutex_);
@@ -311,17 +320,16 @@ bool UsbAirBridge::PollEvent(UsbAirEvent& out) {
     return true;
 }
 
-uint64_t UsbAirBridge::ReadTsfUs() {
-    if (!Active()) return 0;
-    uint64_t hwTsf = 0;
-    {
-        std::lock_guard<std::mutex> lk(stateMutex_);
-        hwTsf = radio_ ? radio_->ReadTsfUs() : 0;
-    }
-    if (hwTsf != 0) {
-        const int64_t nowUs = std::chrono::duration_cast<std::chrono::microseconds>(
-            std::chrono::steady_clock::now().time_since_epoch()).count();
-        const int64_t sampleOff = int64_t(hwTsf) - nowUs;
+void UsbAirBridge::CalibrateTsf() {
+    using namespace std::chrono;
+    const auto start = steady_clock::now();
+    const uint64_t hwTsf = radio_->ReadTsfUs();
+    const auto end = steady_clock::now();
+    if (hwTsf != 0 && end - start < milliseconds(15)) {
+        // RTL8822BU reads high/low/high. The low word is sampled near the
+        // midpoint, several milliseconds before the final response on USB passthrough.
+        const auto midpoint = start + (end - start) / 2;
+        const int64_t sampleOff = int64_t(hwTsf) - duration_cast<microseconds>(midpoint.time_since_epoch()).count();
         if (!tsfCalibrated_.load(std::memory_order_acquire)) {
             tsfOffsetUs_.store(sampleOff, std::memory_order_release);
             tsfCalibrated_.store(true, std::memory_order_release);
@@ -333,15 +341,11 @@ uint64_t UsbAirBridge::ReadTsfUs() {
             tsfOffsetUs_.store(nextOff, std::memory_order_release);
         }
     }
-    return hwTsf;
 }
 
 uint64_t UsbAirBridge::EstimatedTsfUs() {
     if (!Active()) return 0;
-    if (!tsfCalibrated_.load(std::memory_order_acquire)) {
-        const uint64_t hw = ReadTsfUs();
-        if (hw != 0) return hw;
-    }
+    if (!tsfCalibrated_.load(std::memory_order_acquire)) return 0;
     const int64_t nowUs = std::chrono::duration_cast<std::chrono::microseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
     const int64_t raw = nowUs + tsfOffsetUs_.load(std::memory_order_acquire);

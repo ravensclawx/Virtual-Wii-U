@@ -57,6 +57,8 @@ public:
     void DmaRead(uint32_t addr, uint8_t* dst, uint32_t size);
     void DmaWrite(uint32_t addr, const uint8_t* src, uint32_t size);
 
+    void SetCompatWindow(bool enabled) { compatWindow_ = enabled; }
+    bool CompatWindow() const { return compatWindow_; }
     uint8_t* GetPhysPtr(uint32_t paddr, uint32_t size = 1);
     uint8_t* GetPpcPhysPtr(uint32_t paddr, uint32_t size = 1);
     // Espresso-side physical memory access (maps 0xFFE00000..0xFFFFFFFF to Espresso's 2 MiB kernel SRAM!)
@@ -111,6 +113,7 @@ public:
     Ram TakeRam() { return { std::move(mem0_), std::move(mem1_), std::move(mem2_) }; }
     void GiveRam(Ram&& r) { if (r.mem0.size() == mem0_.size() && r.mem1.size() == mem1_.size() && r.mem2.size() == mem2_.size()) { mem0_ = std::move(r.mem0); mem1_ = std::move(r.mem1); mem2_ = std::move(r.mem2); } }
 private:
+    bool compatWindow_ = false;
     std::vector<uint8_t> mem1_;
     std::vector<uint8_t> mem0_;
     std::vector<uint8_t> mem2_;

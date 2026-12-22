@@ -1,21 +1,16 @@
 // STAND-IN for the home network's way out: the router carries the station's UDP and TCP to the
-// internet over the Mac's sockets. Towards the console it speaks real TCP (sequence numbers, the
+// internet over the host's sockets. Towards the console it speaks real TCP (sequence numbers, the
 // console's receive window, retransmission); the far side of each connection is a host socket.
 // See network.h.
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "host/network/network.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <arpa/inet.h>
+#include "host/net.h"
 #include <cerrno>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
 
 namespace host {
 
@@ -24,13 +19,10 @@ static uint64_t NowMs() {
 }
 static bool TraceNet() { static const bool on = debug::Value("net.trace") != nullptr; return on; }
 
-// macOS has no SOCK_NONBLOCK / MSG_NOSIGNAL: set O_NONBLOCK and SO_NOSIGPIPE on the socket instead.
 static int OpenNonBlockingSocket(int type) {
-    int fd = socket(AF_INET, type, 0);
+    int fd = host::net::OpenSocket(AF_INET, type, 0);
     if (fd < 0) return fd;
-    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
-    int one = 1;
-    setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+    host::net::SetNonBlocking(fd);
     return fd;
 }
 
@@ -44,11 +36,12 @@ void Network::ForwardUdp(uint32_t dstIp, uint16_t srcPort, uint16_t dstPort, con
         if (fd >= 0) udpSocks_.push_back({ fd, srcPort });
     }
     if (fd >= 0) {
+        const uint32_t hostIp = (customNetwork_ && dstIp == kVirtualServerIp) ? 0x7F000001u : dstIp;
         struct sockaddr_in dst{};
         dst.sin_family = AF_INET;
-        dst.sin_addr.s_addr = htonl(dstIp);
+        dst.sin_addr.s_addr = htonl(hostIp);
         dst.sin_port = htons(dstPort);
-        (void)sendto(fd, pay, payLen, 0, reinterpret_cast<struct sockaddr*>(&dst), sizeof(dst));
+        (void)host::net::SendTo(fd, pay, payLen, reinterpret_cast<struct sockaddr*>(&dst), sizeof(dst));
     }
 }
 
@@ -72,7 +65,7 @@ void Network::TcpFromStation(const uint8_t* ip, uint8_t ihl, uint16_t ipTotalLen
 
     if ((flags & 0x02) && !(flags & 0x10)) { // SYN
         if (auto* old = findConn()) {
-            if (old->fd >= 0) close(old->fd);
+            if (old->fd >= 0) host::net::CloseSocket(old->fd);
             old->fd = -1;
         }
         int fd = OpenNonBlockingSocket(SOCK_STREAM);
@@ -80,16 +73,21 @@ void Network::TcpFromStation(const uint8_t* ip, uint8_t ihl, uint16_t ipTotalLen
             SendIpv4Tcp(dstIp, dstPort, srcPort, 0, seq + 1, 0x14, nullptr, 0); // RST+ACK
             return;
         }
+        const bool toLocalVnn = customNetwork_ && dstIp == kVirtualServerIp;
+        const uint32_t hostIp = toLocalVnn ? 0x7F000001u : dstIp;
+        const uint16_t hostPort = !toLocalVnn ? dstPort
+            : (dstPort == 80 ? kVirtualHttpPort : dstPort == 443 ? kVirtualHttpsPort : dstPort);
         struct sockaddr_in dst{};
         dst.sin_family = AF_INET;
-        dst.sin_addr.s_addr = htonl(dstIp);
-        dst.sin_port = htons(dstPort);
+        dst.sin_addr.s_addr = htonl(hostIp);
+        dst.sin_port = htons(hostPort);
         int cr = connect(fd, reinterpret_cast<struct sockaddr*>(&dst), sizeof(dst));
-        if (TraceNet()) std::printf("[BCM-TCP] SYN %u.%u.%u.%u:%u (sport=%u) -> cr=%d errno=%d\n",
+        const int cerr = cr < 0 ? host::net::LastError() : 0;
+        if (TraceNet()) std::printf("[BCM-TCP] SYN %u.%u.%u.%u:%u (sport=%u) -> cr=%d error=%d\n",
                     (dstIp >> 24) & 0xFF, (dstIp >> 16) & 0xFF, (dstIp >> 8) & 0xFF, dstIp & 0xFF,
-                    dstPort, srcPort, cr, errno);
-        if (cr < 0 && errno != EINPROGRESS) {
-            close(fd);
+                    dstPort, srcPort, cr, cerr);
+        if (cr < 0 && !host::net::InProgress(cerr)) {
+            host::net::CloseSocket(fd);
             SendIpv4Tcp(dstIp, dstPort, srcPort, 0, seq + 1, 0x14, nullptr, 0);
             return;
         }
@@ -118,7 +116,7 @@ void Network::TcpFromStation(const uint8_t* ip, uint8_t ihl, uint16_t ipTotalLen
         return;
     }
     if (flags & 0x04) { // RST
-        if (c->fd >= 0) close(c->fd);
+        if (c->fd >= 0) host::net::CloseSocket(c->fd);
         c->fd = -1; c->dead = true;
         return;
     }
@@ -136,8 +134,8 @@ void Network::TcpFromStation(const uint8_t* ip, uint8_t ihl, uint16_t ipTotalLen
     }
     if (payLen > 0) {
         if (seq == c->guestSeq && c->fd >= 0) {
-            ssize_t sent = send(c->fd, pay, payLen, 0);
-            if (TraceNet()) std::printf("[BCM-TCP] TX %zu bytes (sent=%zd) to %u.%u.%u.%u:%u\n",
+            long sent = host::net::Send(c->fd, pay, payLen);
+            if (TraceNet()) std::printf("[BCM-TCP] TX %zu bytes (sent=%ld) to %u.%u.%u.%u:%u\n",
                         payLen, sent, (dstIp >> 24) & 0xFF, (dstIp >> 16) & 0xFF, (dstIp >> 8) & 0xFF, dstIp & 0xFF, dstPort);
             if (sent > 0) c->guestSeq += uint32_t(sent); // anything not taken is sent again by the console
             if (size_t(sent > 0 ? sent : 0) != payLen) flags &= uint8_t(~0x01);
@@ -146,7 +144,7 @@ void Network::TcpFromStation(const uint8_t* ip, uint8_t ihl, uint16_t ipTotalLen
     }
     if ((flags & 0x01) && seq + uint32_t(payLen) == c->guestSeq) { // FIN
         c->guestSeq++;
-        if (c->fd >= 0) { close(c->fd); c->fd = -1; }
+        if (c->fd >= 0) { host::net::CloseSocket(c->fd); c->fd = -1; }
         if (!c->finSent) {
             c->sndBuf.erase(c->sndBuf.begin() + long(c->sndNxt - c->sndUna), c->sndBuf.end()); // unsent bytes are dropped
             SendIpv4Tcp(dstIp, dstPort, srcPort, c->sndNxt, c->guestSeq, 0x11, nullptr, 0); // FIN+ACK
@@ -228,14 +226,14 @@ void Network::TcpPump(TcpConn& c, bool& queued) {
     const uint64_t now = NowMs();
     while (c.fd >= 0 && !c.hostEof && c.hostReadable && c.sndBuf.size() < 256u * 1024u) {
         uint8_t buf[16384];
-        ssize_t n = recv(c.fd, buf, sizeof(buf), 0);
+        long n = host::net::Recv(c.fd, buf, sizeof(buf));
         if (n > 0) {
-            if (TraceNet()) std::printf("[BCM-TCP] RX %zd bytes from %u.%u.%u.%u:%u\n", n,
+            if (TraceNet()) std::printf("[BCM-TCP] RX %ld bytes from %u.%u.%u.%u:%u\n", n,
                         (c.remoteIp >> 24) & 0xFF, (c.remoteIp >> 16) & 0xFF, (c.remoteIp >> 8) & 0xFF, c.remoteIp & 0xFF, c.remotePort);
             if (c.sndBuf.empty()) c.lastProgressMs = now;
             c.sndBuf.insert(c.sndBuf.end(), buf, buf + n);
         } else {
-            if (n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) { c.hostEof = true; close(c.fd); c.fd = -1; }
+            if (n == 0 || !host::net::WouldBlock(host::net::LastError())) { c.hostEof = true; host::net::CloseSocket(c.fd); c.fd = -1; }
             break;
         }
     }
@@ -281,11 +279,11 @@ void Network::TcpPump(TcpConn& c, bool& queued) {
 
 void Network::PollTcp(bool& queued) {
     for (auto it = tcpConns_.begin(); it != tcpConns_.end(); ) {
-        if (it->dead) { if (it->fd >= 0) close(it->fd); it = tcpConns_.erase(it); continue; }
+        if (it->dead) { if (it->fd >= 0) host::net::CloseSocket(it->fd); it = tcpConns_.erase(it); continue; }
         if (!it->connected) {
             if (Ready(it->fd)) {
                 int err = 0; socklen_t elen = sizeof(err);
-                getsockopt(it->fd, SOL_SOCKET, SO_ERROR, &err, &elen);
+                getsockopt(it->fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &elen);
                 if (err == 0) {
                     it->connected = true;
                     if (TraceNet()) std::printf("[BCM-TCP] CONNECTED %u.%u.%u.%u:%u -> sending SYN+ACK\n",
@@ -296,7 +294,7 @@ void Network::PollTcp(bool& queued) {
                     std::printf("[BCM-TCP] CONNECT ERR=%d %u.%u.%u.%u:%u\n", err,
                                 (it->remoteIp >> 24) & 0xFF, (it->remoteIp >> 16) & 0xFF, (it->remoteIp >> 8) & 0xFF, it->remoteIp & 0xFF, it->remotePort);
                     SendIpv4Tcp(it->remoteIp, it->remotePort, it->localPort, 0, it->guestSeq, 0x14, nullptr, 0);
-                    close(it->fd); it->fd = -1; it->dead = true;
+                    host::net::CloseSocket(it->fd); it->fd = -1; it->dead = true;
                 }
                 queued = true;
             }
@@ -315,9 +313,10 @@ void Network::PollUdp(bool& queued) {
             uint8_t buf[1460];
             struct sockaddr_in from{};
             socklen_t flen = sizeof(from);
-            ssize_t n = recvfrom(u.fd, buf, sizeof(buf), 0, reinterpret_cast<struct sockaddr*>(&from), &flen);
+            long n = host::net::RecvFrom(u.fd, buf, sizeof(buf), reinterpret_cast<struct sockaddr*>(&from), &flen);
             if (n > 0) {
-                const uint32_t srcIp = ntohl(from.sin_addr.s_addr);
+                uint32_t srcIp = ntohl(from.sin_addr.s_addr);
+                if (customNetwork_ && srcIp == 0x7F000001u) srcIp = kVirtualServerIp;
                 SendIpv4Udp(srcIp, ntohs(from.sin_port), u.localPort, buf, size_t(n));
                 queued = true;
             }

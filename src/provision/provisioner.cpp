@@ -296,6 +296,10 @@ bool ProvisionFromNus(const ProvisionOptions& opts, std::string& error,
 
     if (!WriteFile((consoleDir / "otp.bin").string(), id.otp.data(), id.otp.size(), error)) return false;
     if (!WriteFile((consoleDir / "seeprom.bin").string(), id.seeprom.data(), id.seeprom.size(), error)) return false;
+    if (keys.hasVwiiAncast) {
+        const std::string key = ToHex16(keys.vwiiAncastKey) + "\n";
+        if (!WriteFile((consoleDir / "vwii_ancast.key").string(), key.data(), key.size(), error)) return false;
+    }
     const std::string espKeyText = ToHex16(keys.espressoAncastKey) + "\n";
     if (!WriteFile((consoleDir / "espresso_ancast.key").string(), espKeyText.data(), espKeyText.size(), error)) return false;
 
@@ -502,7 +506,7 @@ bool ProvisionFromNus(const ProvisionOptions& opts, std::string& error,
             const std::string tbase = std::string("/title/") + hiHex + "/" + loHex;
             slccmpt.Mkdir(tbase, 0xF6, 0, 0);
             slccmpt.Mkdir(tbase + "/content", 0xF2, 0, 0);
-            slccmpt.Mkdir(tbase + "/data", 0xC2, 0, uint16_t(uid));
+            slccmpt.Mkdir(tbase + "/data", 0xC2, uid, vdt.groupId);
             slccmpt.AddFile(tbase + "/content/title.tmd", std::move(vdt.tmd), 0xF1, 0, 0);
 
             for (auto& vc : vdt.contents) {

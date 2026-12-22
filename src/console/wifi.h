@@ -29,6 +29,7 @@ public:
     Traffic FrameBytes() const { return traffic_; }
 
     bool HasIRQ() const { return (intStatus_ & intStatusEn_ & intSignalEn_) != 0; }
+    void SetCustomNetwork(bool on) { network_.SetCustomNetwork(on); }
 
 private:
     Traffic traffic_;

@@ -1,0 +1,92 @@
+# Builds Virtual Wii U on Linux and Windows and runs the automated checks (no console files needed).
+# GitHub's machines have no GPU: Vulkan is Mesa's software driver (lavapipe) on both.
+name: Build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - name: Packages
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            git ca-certificates clang lld cmake ninja-build pkg-config nasm make \
+            libssl-dev libsdl3-dev libvulkan-dev libvulkan-memory-allocator-dev libshaderc-dev libxbyak-dev \
+            libavcodec-dev libavutil-dev libusb-1.0-0-dev libcurl4-openssl-dev libpng-dev zlib1g-dev \
+            qt6-base-dev qt6-base-dev-tools qt6-wayland libxcb-cursor0 mesa-vulkan-drivers xvfb
+      - uses: actions/checkout@v4
+      - name: x264 (cached)
+        id: x264
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/x264-drh/libx264.a
+            build/x264-drh/x264.h
+            build/x264-drh/x264_config.h
+            build/x264-drh/COPYING
+          key: x264-headers-linux-${{ hashFiles('third_party/x264-drh-mode.patch', 'tools/build_x264_drh.sh') }}
+      - name: Build x264
+        if: steps.x264.outputs.cache-hit != 'true'
+        run: CC=clang tools/build_x264_drh.sh
+      - name: Configure
+        run: CC=clang CXX=clang++ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build
+      - name: Checks
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: cmake --build build --target check
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANG64
+          update: true
+          install: >-
+            git make
+            mingw-w64-clang-x86_64-toolchain mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja
+            mingw-w64-clang-x86_64-pkgconf mingw-w64-clang-x86_64-nasm mingw-w64-clang-x86_64-openssl
+            mingw-w64-clang-x86_64-sdl3 mingw-w64-clang-x86_64-vulkan-devel
+            mingw-w64-clang-x86_64-vulkan-memory-allocator mingw-w64-clang-x86_64-shaderc
+            mingw-w64-clang-x86_64-ffmpeg mingw-w64-clang-x86_64-libusb mingw-w64-clang-x86_64-curl
+            mingw-w64-clang-x86_64-libpng mingw-w64-clang-x86_64-zlib mingw-w64-clang-x86_64-qt6-base
+            mingw-w64-clang-x86_64-mesa
+      - uses: actions/checkout@v4
+      - name: Software Vulkan driver
+        shell: pwsh
+        run: |
+          $icd = (Resolve-Path "$env:RUNNER_TEMP\msys64\clang64\share\vulkan\icd.d\lvp_icd.x86_64.json").Path
+          New-Item -Force -Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' | Out-Null
+          New-ItemProperty -Force -Path 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers' -Name $icd -PropertyType DWord -Value 0 | Out-Null
+      - name: x264 (cached)
+        id: x264
+        uses: actions/cache@v4
+        with:
+          path: |
+            build/x264-drh/libx264.a
+            build/x264-drh/x264.h
+            build/x264-drh/x264_config.h
+            build/x264-drh/COPYING
+          key: x264-headers-windows-${{ hashFiles('third_party/x264-drh-mode.patch', 'tools/build_x264_drh.sh') }}
+      - name: Build x264
+        if: steps.x264.outputs.cache-hit != 'true'
+        run: CC=clang tools/build_x264_drh.sh
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Build
+        run: cmake --build build
+      - name: Checks
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: cmake --build build --target check

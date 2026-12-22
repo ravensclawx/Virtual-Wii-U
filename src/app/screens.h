@@ -22,7 +22,7 @@ public:
     void Write(console::Console* board, const std::string& prefix);
 
 private:
-    std::vector<uint8_t> padFb_, tvFb_, drcFb_;
+    std::vector<uint8_t> padFb_, tvFb_, drcFb_, wiiFb_;
     std::vector<uint32_t> scanCols_;
 };
 

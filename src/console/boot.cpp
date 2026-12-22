@@ -1,5 +1,5 @@
 #include "console/boot.h"
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "console/memory.h"
 #include "console/latte/latte.h"
 #include <openssl/evp.h>
@@ -213,6 +213,9 @@ bool StarbuckBootChain(console::Bus& bus, uint32_t& outEntry, PowerCause cause,
     const uint32_t prshSize = 0x259Cu; // 0x1C header + 32 * 0x12C sections
     const uint32_t bootInfoAddr = 0x100FFFA8u;
     const uint32_t bootInfoSize = 0x58u;
+    // Warm resets retain MEM2. Rebuild the whole boot-chain table so
+    // leftover Wii data cannot supply section names, flags or pointers.
+    std::memset(bus.GetPhysPtr(prshBase, prshSize), 0, prshSize);
     bus.Write32(prshBase + 0x04, 0x50525348u); // "PRSH"
     bus.Write32(prshBase + 0x08, 1u);          // version
     bus.Write32(prshBase + 0x0C, prshSize);    // size (distance to PRST footer)
@@ -259,24 +262,31 @@ static bool ParseHex16(const std::string& s, uint8_t out[16]) {
     return true;
 }
 
-bool EspressoBootRom(console::Bus& bus, const std::string& consoleDir) {
-    const uint32_t magic = bus.Read32(0x08000000u), bodySize = bus.Read32(0x080000ACu);
-    if (magic != 0xEFA282D9u || bodySize == 0 || bodySize > 0x00280000u) {
-        std::fprintf(stderr, "[BOOT ROM] no kernel image at 0x08000000 (magic %08x, size %08x)\n", magic, bodySize);
+bool EspressoBootRom(console::Bus& bus, const std::string& consoleDir, uint32_t& entry, const char*& missingKey) {
+    missingKey = nullptr;
+    const bool compat = bus.CompatWindow();
+    const uint32_t base = compat ? 0x01330000u : 0x08000000u;
+    const char* file = compat ? "vwii_ancast.key" : "espresso_ancast.key";
+    const uint32_t magic = bus.Read32(base), bodySize = bus.Read32(base + 0xAC);
+    if (magic != 0xEFA282D9u || bodySize == 0 || (bodySize & 15) ||
+        bodySize > (compat ? 0x004CFF00u : 0x00280000u) ||
+        (compat && bus.Read32(base + 0xA4) != 0x13)) {
+        std::fprintf(stderr, "[BOOT ROM] invalid image at %08x (magic %08x, size %08x)\n", base, magic, bodySize);
         return false;
     }
-    uint8_t* body = bus.GetPhysPtr(0x08000100u, bodySize);
+    uint8_t* body = bus.GetPhysPtr(base + 0x100, bodySize);
     if (!body) return false;
 
     uint8_t key[16]{};
     bool haveKey = false;
-    if (std::ifstream kf(consoleDir + "/espresso_ancast.key"); kf) {
+    if (std::ifstream kf(consoleDir + "/" + file); kf) {
         std::string line;
         std::getline(kf, line);
         haveKey = ParseHex16(line, key);
     }
     if (!haveKey) {
-        std::fprintf(stderr, "[BOOT ROM] missing or invalid espresso_ancast.key in %s: the main processor stays in reset\n", consoleDir.c_str());
+        missingKey = file;
+        std::fprintf(stderr, "[BOOT ROM] missing or invalid %s in %s: the main processor stays in reset\n", file, consoleDir.c_str());
         return false;
     }
     static const uint8_t kIv[16] = { 0x59, 0x6D, 0x5A, 0x9A, 0xD7, 0x05, 0xF9, 0x4F, 0xE1, 0x58, 0x02, 0x6F, 0xEA, 0xA7, 0xB8, 0x87 };
@@ -292,13 +302,16 @@ bool EspressoBootRom(console::Bus& bus, const std::string& consoleDir) {
     uint8_t shaEnc[20]{}, shaDec[20]{}, expected[20]{};
     SHA1(body, bodySize, shaEnc);
     SHA1(dec.data(), bodySize, shaDec);
-    for (int k = 0; k < 20; k++) expected[k] = bus.Read8(0x080000B0u + uint32_t(k));
+    for (int k = 0; k < 20; k++) expected[k] = bus.Read8(base + 0xB0 + uint32_t(k));
     if (std::memcmp(shaEnc, expected, 20) != 0 && std::memcmp(shaDec, expected, 20) != 0) {
-        std::fprintf(stderr, "[BOOT ROM] the kernel image does not match its hash with the key in espresso_ancast.key\n");
+        std::fprintf(stderr, "[BOOT ROM] the kernel image does not match its hash with the key in %s\n", file);
         return false;
     }
     std::memcpy(body, dec.data(), bodySize);
-    if (uint8_t* kdst = bus.GetPpcKernelSramPtr(0x100u, bodySize)) std::memcpy(kdst, dec.data(), bodySize);
-    std::printf("[BOOT ROM] kernel image decrypted and verified; the Espresso cores start at 0x08000100\n");
+    if (!compat) {
+        if (uint8_t* kdst = bus.GetPpcKernelSramPtr(0x100u, bodySize)) std::memcpy(kdst, dec.data(), bodySize);
+    }
+    entry = base + 0x100;
+    std::printf("[BOOT ROM] image decrypted, Espresso entry %08x\n", entry);
     return true;
 }

@@ -1,165 +1,252 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Virtual Wii U — Wii U emulation for Apple silicon</title>
-    <meta
-      name="description"
-      content="Explore the Wii U Menu, GamePad controls and system software on Apple silicon Macs with Virtual Wii U, an experimental open-source emulator."
-    />
-    <meta property="og:image" content="https://ravensclawx.github.io/Virtual-Wii-U/media/poster.jpg" />
-    <meta property="og:title" content="Virtual Wii U for Mac" />
-    <meta name="twitter:card" content="summary_large_image" />
-    <link rel="stylesheet" href="style.css" />
-    <script src="site.js" defer></script>
-  </head>
-  <body id="top">
-    <a class="skip" href="#main">Skip to content</a>
-    <header>
-      <div class="wrap bar">
-        <a href="#top"><img width="176" height="31" src="wordmark.png" alt="Virtual Wii U home" /></a>
-        <button id="toggle" aria-expanded="false" aria-controls="links">Menu</button>
-        <nav id="links" aria-label="Main">
-          <a href="#top" aria-current="location">Overview</a
-          ><a href="#features">Features</a><a href="#gallery">Gallery</a>
-        </nav>
-        <a class="pill small" href="#start">Download <span aria-hidden="true">↗</span></a>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Virtual Wii U — Hardware-Level Wii U Emulator for Windows</title>
+  <meta name="description" content="Virtual Wii U emulates the Wii U console and GamePad on Windows 10 and 11 with x86-64 JIT translation, Vulkan 1.3 rendering, and real 5 GHz USB Wi-Fi GamePad support.">
+  <meta name="theme-color" content="#0d0f13">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="bg-glow" aria-hidden="true"></div>
+
+  <header class="nav">
+    <div class="wrap nav-inner">
+      <a class="brand" href="#">
+        <span class="brand-name">Virtual Wii U</span>
+        <span class="badge">2.0.0 · Windows</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#gamepad">Real GamePad</a>
+        <a href="#quickstart">Quick Start</a>
+        <a href="#status">Status</a>
+      </nav>
+      <div class="nav-actions">
+        <a class="btn btn-ghost" href="https://github.com/ravensclawx/Virtual-Wii-U" target="_blank" rel="noopener">GitHub</a>
+        <a class="btn btn-primary" href="https://github.com/ravensclawx/Virtual-Wii-U/releases/latest">Download</a>
       </div>
-    </header>
-    <main id="main">
-      <section class="hero">
-        <div class="wrap intro">
-          <div class="copy">
-            <div class="platform">
-              <svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true">
-                <path
-                  fill="currentColor"
-                  d="M17 1c0 3-2 5-5 5 0-2 2-5 5-5ZM21 9c-4 2-4 7 0 8-1 3-3 6-5 6-1.6 0-2.4-1-4-1s-2.5 1-4 1C5 23 2 17 2 13c0-4 3-7 6-7 1.6 0 3 1 4 1s3-1 5-1q3 0 4 3Z"
-                />
-              </svg>
-              Built for Apple silicon
-            </div>
-            <h1>Virtual Wii U<br /><span>for Mac.</span></h1>
-            <p>
-              Run the Wii U console and GamePad side by side on your Mac. Use your keyboard to play and click the GamePad screen to tap it.
-            </p>
-            <div class="actions">
-              <a class="pill" href="#start">Download for Mac</a
-              ><a class="secondary" href="#gallery"
-                ><svg aria-hidden="true" viewBox="0 0 24 24">
-                  <rect x="2" y="3" width="20" height="18" rx="4" />
-                  <circle cx="8" cy="9" r="2" />
-                  <path d="m3 18 5-4 3 2 5-6 6 7" /></svg
-                >Gallery</a
-              >
-            </div>
-            <small>v1.0.2 <b>·</b> macOS 27+ <b>·</b> Experimental</small>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">Windows 10 &amp; 11 · x86-64 · Vulkan 1.3</p>
+          <h1>Emulate the hardware.<br>Run the system untouched.</h1>
+          <p class="lead">
+            Virtual Wii U emulates both the Wii U console and its GamePad on Windows.
+            Every processor runs unmodified system firmware, talking over a virtual 5 GHz link —
+            or directly to a real physical GamePad over USB Wi-Fi.
+          </p>
+          <div class="hero-cta">
+            <a class="btn btn-primary btn-lg" href="https://github.com/ravensclawx/Virtual-Wii-U/releases/download/v2.0.0/Virtual-Wii-U-2.0.0-Windows-x86_64.zip">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              Download v2.0.0 for Windows
+            </a>
+            <a class="btn btn-secondary btn-lg" href="https://github.com/ravensclawx/Virtual-Wii-U/releases/tag/v2.0.0" target="_blank" rel="noopener">Release Notes</a>
           </div>
-          <div class="art">
-            <i></i><i></i><i></i><i></i>
-            <div class="device">
-              <img
-                width="800"
-                height="470"
-                src="gamepad.svg"
-                alt="Illustration of a white GamePad displaying the Virtual Wii U logo"
-              />
+          <ul class="req-strip" aria-label="System requirements">
+            <li>Windows 10 / 11 (64-bit)</li>
+            <li>x86-64-v2 CPU</li>
+            <li>Vulkan 1.3 GPU</li>
+            <li>Portable ZIP (no installer)</li>
+          </ul>
+        </div>
+
+        <div class="hero-visual">
+          <div class="win-frame" data-layout="both" id="previewFrame">
+            <div class="win-titlebar">
+              <span class="win-title">Virtual Wii U</span>
+              <div class="win-controls" aria-hidden="true">
+                <span>&#x2013;</span><span>&#x25A1;</span><span>&#x2715;</span>
+              </div>
             </div>
-            <label class="slider" title="Adjust the illustration’s brightness">
-              <svg aria-hidden="true" viewBox="0 0 24 24">
-                <circle cx="12" cy="12" r="5" />
-                <path d="M12 1v2m0 18v2M1 12h2m18 0h2M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2" />
-              </svg>
-              <input aria-label="Illustration brightness" type="range" min="1" max="5" value="5" />
-            </label>
+            <div class="win-menubar" aria-hidden="true">
+              <span>File</span><span>View</span><span>Console</span><span>GamePad</span><span>Settings</span><span>Help</span>
+            </div>
+            <div class="win-stage">
+              <div class="screen screen-tv">
+                <img src="media/tv-menu.png" alt="Wii U Menu running on the TV screen in Virtual Wii U" width="1280" height="720">
+              </div>
+              <div class="screen screen-pad">
+                <img src="media/gamepad-menu.png" alt="Wii U GamePad screen running in Virtual Wii U" width="854" height="480">
+              </div>
+            </div>
+          </div>
+          <div class="preview-switch" role="tablist" aria-label="Preview screen layout">
+            <button class="seg active" role="tab" aria-selected="true" data-mode="both">Both Screens</button>
+            <button class="seg" role="tab" aria-selected="false" data-mode="tv">TV Only</button>
+            <button class="seg" role="tab" aria-selected="false" data-mode="pad">GamePad Only</button>
           </div>
         </div>
-      </section>
-      <section class="wrap block" id="features">
-        <div class="eyebrow">Features</div>
-        <h2>Two screens, one Mac</h2>
-        <div class="grid">
-          <article id="menu">
-            <h3>Wii U Menu</h3>
-            <p>The console and GamePad each run their own firmware. Show both screens in one window or switch to just the TV or GamePad.</p>
-          </article>
-          <article id="controls">
-            <h3>Custom controls</h3>
-            <p>Map keys to the GamePad, Wii Remote or Pro Controller. Save a layout for each and use your mouse as a Wii Remote pointer.</p>
-          </article>
-          <article id="real-gamepad">
-            <h3>Physical GamePad</h3>
-            <p>Connect a supported RTL8822BU 5 GHz USB Wi-Fi adapter and choose <strong>GamePad → Use Real GamePad</strong>. Save first, as switching restarts the console.</p>
-          </article>
-          <article id="nand">
-            <h3>Virtual NAND</h3>
-            <p>Setup creates the console’s internal storage on your Mac. Your games, saves and settings stay there between sessions.</p>
-          </article>
-          <article id="account">
-            <h3>Nintendo Network ID</h3>
-            <p>Create or link an ID in Wii U User Settings. You can start fresh or import the identity of your own console.</p>
-          </article>
-          <article id="chat">
-            <h3>Wii U Chat</h3>
-            <p>Make two-way video calls on the emulated GamePad using your Mac’s camera and microphone.</p>
-          </article>
-        </div>
-      </section>
-      <section id="gallery" class="tinted">
-        <div class="wrap block">
-          <div class="eyebrow">Gallery</div>
-          <h2>Inside Virtual Wii U</h2>
-          <div class="shots"></div>
-        </div>
-      </section>
-      <section class="wrap block start" id="start">
-        <div>
-          <div class="eyebrow">Get started</div>
-          <h2>Virtual Wii U for Mac</h2>
-          <a class="pill" href="https://github.com/ravensclawx/Virtual-Wii-U/releases/latest">
-            Download for Mac <span aria-hidden="true">↗</span>
-          </a>
-          <p class="release-links">
-            <span>Apple silicon · macOS 27+ · Ad hoc signed</span>
-            <a href="https://github.com/ravensclawx/Virtual-Wii-U">View on GitHub</a>
-          </p>
-        </div>
-        <div>
-          <h3>What you’ll need</h3>
-          <p>
-            An Apple silicon Mac running macOS 27 or later, an internet connection for setup and keys
-            from your own Wii U. The installer downloads system software where available.
-            Wii U system software, keys and games aren’t bundled.
-          </p>
-          <h3>Set up a fresh console</h3>
-          <p>
-            Choose your region, leave Version on <strong>Latest</strong> and enter your Wii U keys.
-            Leave Console Identity blank and click <strong>Download &amp; Install</strong>.
-            The app builds your virtual NAND and starts the console and GamePad automatically.
-            <a href="https://github.com/ravensclawx/Virtual-Wii-U#set-up-your-wii-u">Follow the pairing steps</a>.
-          </p>
-          <h3>What to expect</h3>
-          <p>
-            Some games have graphics issues or won’t start. Online features depend on service availability. The app isn’t notarized, so macOS may block it on first launch.
-          </p>
-        </div>
-      </section>
-    </main>
-    <footer>
+      </div>
+    </section>
+
+    <section class="section" id="features">
       <div class="wrap">
-        <img src="wordmark.png" width="146" height="26" alt="Virtual Wii U" /><small
-          >Independent open-source project by RavensClawX. Unaffiliated with Nintendo.</small
-        ><a href="#top">Back to top ↑</a>
+        <div class="section-head">
+          <h2>Built for accuracy and speed on Windows</h2>
+          <p>No reimplemented OS libraries and no per-game hacks. Every chip is modeled at its hardware boundary.</p>
+        </div>
+        <div class="cards">
+          <article class="card">
+            <h3>Full Hardware Translation</h3>
+            <p>All four processors — Espresso’s three PowerPC cores, Starbuck’s ARM, the audio DSP, and both DRH &amp; GamePad ARM chips — translate directly to x86-64 via JIT.</p>
+          </article>
+          <article class="card">
+            <h3>Native Vulkan 1.3 Renderer</h3>
+            <p>Direct guest GPU register and shader translation to Vulkan with persistent shader caching, optional FPS &amp; shader HUD (<code>Ctrl+Shift+F</code>), and instant full screen (<code>F11</code>).</p>
+          </article>
+          <article class="card">
+            <h3>Real GamePad over 5 GHz Wi-Fi</h3>
+            <p>Pair an actual physical Wii U GamePad using a supported 5 GHz USB Wi-Fi adapter. Built-in one-click WinUSB driver setup right inside <strong>Settings → Network</strong>.</p>
+          </article>
+          <article class="card">
+            <h3>Controllers, Motion &amp; amiibo</h3>
+            <p>Use Xbox, PlayStation, Switch, or generic controllers via SDL3 with rumble and motion sensors. Supports GamePad, Pro Controller, Wii Remote, Nunchuk, Classic Controller, and NTAG215 amiibo dumps.</p>
+          </article>
+          <article class="card">
+            <h3>Live Camera, Mic &amp; Virtual Network</h3>
+            <p>Hot-switch any Windows webcam or microphone in <strong>Settings → Camera &amp; Mic</strong>, and optionally route online services to a local Virtual Nintendo Network server in <strong>Settings → Network</strong>.</p>
+          </article>
+          <article class="card">
+            <h3>Experimental Wii Mode</h3>
+            <p>Boots into the vWii Menu, Mii Channel, and Electronic Manual, and reads <code>.iso</code> Wii disc images. Active work in progress.</p>
+          </article>
+        </div>
       </div>
-    </footer>
-    <dialog aria-label="Screenshot viewer">
-      <form method="dialog"><button aria-label="Close screenshot">×</button></form>
-      <img alt="" />
+    </section>
+
+    <section class="section section-alt" id="gamepad">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Real GamePad on Windows</h2>
+          <p>Plug in a dedicated 5 GHz RTL8822BU USB Wi-Fi adapter, keep your internet on your main network card, and select your adapter in <strong>Settings → Network</strong>.</p>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Status</th>
+                <th>Adapter / Chipset</th>
+                <th>USB VID:PID</th>
+                <th>Notes</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><span class="pill pill-ok">Verified</span></td>
+                <td>NETGEAR A6150 (RTL8822BU)</td>
+                <td><code>0846:9055</code></td>
+                <td>Tested on Windows 11 with built-in WinUSB setup and live GamePad pairing.</td>
+              </tr>
+              <tr>
+                <td><span class="pill pill-info">Supported Chipset</span></td>
+                <td>TP-Link Archer T3U / T3U Plus / T4U v3</td>
+                <td><code>2357:012D</code>, <code>0138</code>, <code>0115</code></td>
+                <td>RTL8822BU family; uses the same userspace 5 GHz SoftAP driver.</td>
+              </tr>
+              <tr>
+                <td><span class="pill pill-info">Supported Chipset</span></td>
+                <td>ASUS USB-AC55 B1 / AC53 Nano / AC58</td>
+                <td><code>0B05:1841</code>, <code>184C</code>, <code>19AA</code></td>
+                <td>RTL8822BU family; community hardware reports welcome.</td>
+              </tr>
+              <tr>
+                <td><span class="pill pill-info">Supported Chipset</span></td>
+                <td>Linksys WUSB6400M, D-Link DWA-181/182, Edimax, TRENDnet, Realtek</td>
+                <td>10 additional IDs</td>
+                <td>See <code>src/host/radio/rtw8822bu_ids.h</code> for the full list.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="quickstart">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Quick Start</h2>
+          <p>Bring your own console keys and disc images. System software, keys, and games are never included.</p>
+        </div>
+        <div class="steps">
+          <div class="step">
+            <span class="step-num">1</span>
+            <h3>Extract the ZIP</h3>
+            <p>Unzip <code>Virtual-Wii-U-2.0.0-Windows-x86_64.zip</code> anywhere and open <code>Virtual Wii U.exe</code>. Keep <code>GamePadAdapter.exe</code> beside it. The binary is unsigned, so Windows SmartScreen may ask the first time.</p>
+          </div>
+          <div class="step">
+            <span class="step-num">2</span>
+            <h3>Import Your Keys</h3>
+            <p>On first launch, import your Wii U’s <code>keys.txt</code> (and optionally <code>otp.bin</code> + <code>seeprom.bin</code> for your console’s identity) to download and prepare the system software.</p>
+          </div>
+          <div class="step">
+            <span class="step-num">3</span>
+            <h3>Power On &amp; Play</h3>
+            <p>Press <code>Ctrl+P</code> to power on the console, drop a <code>.wud</code> or <code>.wux</code> disc image onto the window (with its <code>.key</code> beside it), and configure controllers in <strong>Settings → Input</strong>.</p>
+          </div>
+        </div>
+
+        <div class="verify-box">
+          <div class="verify-head">
+            <span>Verify your download (PowerShell SHA-256)</span>
+            <button class="btn btn-ghost btn-sm" id="copyHash" type="button">Copy command</button>
+          </div>
+          <pre><code id="hashCmd">Get-FileHash .\Virtual-Wii-U-2.0.0-Windows-x86_64.zip -Algorithm SHA256</code></pre>
+          <p class="hash-line">Expected SHA-256: <code id="expectedHash">d4f407370a0f2b892e79ed00873883c51d962e1fe48d003731afcc679be4a63f</code></p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="status">
+      <div class="wrap">
+        <div class="section-head">
+          <h2>Current Status &amp; Known Limitations</h2>
+          <p>Virtual Wii U 2.0.0 is an early hardware-level release focused on Windows 10 and 11.</p>
+        </div>
+        <div class="status-grid">
+          <div class="status-card">
+            <h3>What works well</h3>
+            <ul>
+              <li>Full Wii U Menu boot on both screens at full speed on modern Vulkan GPUs</li>
+              <li>Retail disc images (<code>.wud</code>, <code>.wux</code>) with persistent shader cache</li>
+              <li>Xbox, PlayStation, Switch, and generic controllers with rumble &amp; motion</li>
+              <li>Hot-swappable USB webcams, selectable microphones, and NTAG215 amiibo</li>
+              <li>Real physical GamePad pairing on Windows via RTL8822BU USB Wi-Fi</li>
+            </ul>
+          </div>
+          <div class="status-card">
+            <h3>Still in progress</h3>
+            <ul>
+              <li>Only a small set of retail titles have been tested; some games have graphics issues or won’t boot yet</li>
+              <li>First-time shader compilation can pause briefly before caching</li>
+              <li>Wii mode graphics are incomplete, MotionPlus is missing, and retail Wii games are untested</li>
+              <li>Core Isolation / Memory Integrity can reduce speed in virtual machines</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
       <div>
-        <button aria-label="Previous screenshot">←</button><span aria-live="polite"></span
-        ><button aria-label="Next screenshot">→</button>
+        <strong>Virtual Wii U</strong> · Version 2.0.0 (Windows x86-64)
+        <p class="legal">Unaffiliated with Nintendo. Wii U, GamePad, and amiibo are trademarks of their respective owners. System software, keys, and games are never distributed.</p>
       </div>
-    </dialog>
-  </body>
+      <div class="footer-links">
+        <a href="https://github.com/ravensclawx/Virtual-Wii-U" target="_blank" rel="noopener">Source Code</a>
+        <a href="https://github.com/ravensclawx/Virtual-Wii-U/releases" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/ravensclawx/Virtual-Wii-U/issues" target="_blank" rel="noopener">Report an Issue</a>
+      </div>
+    </div>
+  </footer>
+
+  <script src="site.js"></script>
+</body>
 </html>

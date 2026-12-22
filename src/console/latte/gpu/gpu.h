@@ -10,7 +10,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
-#include "host/metal/renderer.h"
+#include "host/gpu/renderer.h"
 #include "console/latte/gpu/uvd.h"
 
 namespace console {
@@ -66,10 +66,25 @@ public:
     // Read back a GPU-resident render target into guest RAM so CPU-side scanout sees it.
     void FlushScanout(uint32_t addr) { if (addr) { RenderGuard g(*this); renderer_.FlushRenderTarget(bus_, addr); } }
     // Direct RGBA8 readback of a GPU-resident scanout target into `out` (w*h*4) without writing back to guest RAM.
-    bool ReadScanoutRgba8(uint32_t addr, uint32_t w, uint32_t h, std::vector<uint8_t>& out) {
+    // allowAsync (the DRH's capture at vsync): while the GPU thread builds a shader the answer is the picture read
+    // last for this address, as a real scan-out does not wait for the chip either; the caller (the machine thread) is
+    // not held up for the length of the build.
+    bool ReadScanoutRgba8(uint32_t addr, uint32_t w, uint32_t h, std::vector<uint8_t>& out, bool allowAsync = false) {
         if (!addr) return false;
+        if (allowAsync) {
+            Guard g(*this);
+            if (building_ && lastRgba_.addr == addr && lastRgba_.w == w && lastRgba_.h == h && !lastRgba_.px.empty()) {
+                out = lastRgba_.px;
+                return true;
+            }
+        }
         RenderGuard g(*this);
-        return renderer_.ReadRenderTargetRgba8(addr, w, h, out);
+        const bool ok = renderer_.ReadRenderTargetRgba8(addr, w, h, out, allowAsync);
+        if (ok && allowAsync) {
+            lastRgba_.addr = addr; lastRgba_.w = w; lastRgba_.h = h;
+            lastRgba_.px.assign(out.begin(), out.end());
+        }
+        return ok;
     }
     // While the GPU thread builds a shader the answer is the one given last for this address (the
     // picture on screen stays), so the caller is not held up for the length of the build.
@@ -118,6 +133,7 @@ private:
     };
     struct ScanEntry { uint32_t addr = 0; void* tex = nullptr; };
     ScanEntry lastScan_[2];
+    struct { uint32_t addr = 0, w = 0, h = 0; std::vector<uint8_t> px; } lastRgba_; // see ReadScanoutRgba8
     unsigned lastScanNext_ = 0;
     void* RememberScan(uint32_t addr, void* tex) {
         for (auto& e : lastScan_) if (e.addr == addr) { e.tex = tex; return tex; }
@@ -222,8 +238,14 @@ private:
     uint32_t soOffsetDw_[4] = {}; // stream-out: write position in each buffer, in dwords
     std::unordered_set<uint32_t> linearCbBases_;
     std::unordered_set<uint32_t> pendingLinearWrites_;
+    struct DepthFill { uint32_t pitch, height, bits; };
+    std::unordered_map<uint32_t, DepthFill> pendingDepthFills_;
+    // Active TV/DRC display scanout surfaces (D1/D2 primary, secondary, overlay): displayed directly
+    // from their GPU Metal textures via ScanoutTexture / ReadRenderTargetRgba8, so EOP fences do not
+    // stall the GPU thread to mirror them back to guest RAM.
+    std::unordered_set<uint32_t> scanoutBases_;
     std::function<void()> irqCb_;
-    host::MetalRenderer renderer_;
+    host::Renderer renderer_;
     Uvd uvd_;
 };
 

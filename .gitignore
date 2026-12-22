@@ -45,6 +45,7 @@ dumps/
 *.png
 !/resources/AppIcon.png
 !/resources/VirtualWiiU.png
+!/resources/AppIcon-512.png
 *.trace
 *.dump
 *.ubo
@@ -55,8 +56,15 @@ rtdump/
 vkdump/
 surfaces.txt
 
+# Working copies made by tools
+.claude/
 
 # Local releases and private setup files
 dist/
 keys.txt
 *.dmg
+
+# Packaged builds and approved documentation images
+*.AppImage
+!/docs/Controllers.png
+!/docs/Setup.png

@@ -10,7 +10,7 @@
 // The DRH's firmware polls the status and moves data through the port or by DMA; the GamePad's waits for the
 // interrupt and uses the port.
 //
-// ASSUMPTIONS: a command and its data take no time; the capability word (given by the
+// ASSUMPTIONS (PHILOSOPHY.md rule 6): a command and its data take no time; the capability word (given by the
 // chip model) is made up; the DRH's version is taken to be the GamePad's, 0x8901 (the GamePad firmware's echo
 // canceller refuses to start unless 0xE00100FE reads that: 0xa918c); the answers to the commands that find the card (0, 3, 5, 7) are
 // those of a two-function SDIO card and are given here, not by the card.

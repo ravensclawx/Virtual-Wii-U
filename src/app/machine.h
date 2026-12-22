@@ -1,5 +1,5 @@
 // The machine: the console (console/console.h) as this program runs it, with the window for its screens, the
-// Mac's sound output for its loudspeakers and the control pipe.
+// host's sound output for its loudspeakers and the control pipe.
 #pragma once
 #include <string>
 #include "console/console.h"

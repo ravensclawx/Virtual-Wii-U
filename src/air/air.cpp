@@ -1,9 +1,5 @@
 #include "air/air.h"
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "host/net.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -40,13 +36,13 @@ extern "C" int air_listen_udp(const char* address, int port) {
     if (u.fd >= 0) return 1;
     sockaddr_in a{};
     a.sin_family = AF_INET; a.sin_port = htons(uint16_t(port));
-    const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+    const int fd = host::net::OpenSocket(AF_INET, SOCK_DGRAM, 0);
     if (fd < 0 || ::inet_pton(AF_INET, address, &a.sin_addr) != 1 || ::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a) < 0) {
         std::fprintf(stderr, "[AIR] cannot listen on UDP %s:%d\n", address, port);
-        if (fd >= 0) ::close(fd);
+        if (fd >= 0) host::net::CloseSocket(fd);
         return 0;
     }
-    ::fcntl(fd, F_SETFL, ::fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
+    host::net::SetNonBlocking(fd);
     u.fd = fd;
     std::printf("[AIR] the access point listens on UDP %s:%d; the station is outside this process\n", address, port);
     return 1;
@@ -58,7 +54,7 @@ extern "C" void air_put(int to, const uint8_t* msg, int len) {
     if (len <= 0) return;
     Udp& u = TheUdp();
     if (u.fd >= 0) {
-        if (to == AIR_STATION && u.havePeer) ::sendto(u.fd, msg, size_t(len), 0, reinterpret_cast<const sockaddr*>(&u.peer), sizeof u.peer);
+        if (to == AIR_STATION && u.havePeer) host::net::SendTo(u.fd, msg, size_t(len), reinterpret_cast<const sockaddr*>(&u.peer), sizeof u.peer);
         return;
     }
     if (to == AIR_STATION && len >= 9 && msg[0] == 'T') {
@@ -80,7 +76,7 @@ extern "C" int air_get(int at, uint8_t* buf, int max) {
     if (u.fd >= 0) {
         if (at != AIR_ACCESS_POINT) return 0;
         sockaddr_in from{}; socklen_t fl = sizeof from;
-        const ssize_t n = ::recvfrom(u.fd, buf, size_t(max), 0, reinterpret_cast<sockaddr*>(&from), &fl);
+        const long n = host::net::RecvFrom(u.fd, buf, size_t(max), reinterpret_cast<sockaddr*>(&from), &fl);
         if (n <= 0) return 0;
         u.peer = from; u.havePeer = true;
         return int(n);

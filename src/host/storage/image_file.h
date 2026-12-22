@@ -7,7 +7,7 @@
 #include <unordered_map>
 #include "host/storage/sector_overlay.h"
 
-// What the console's storage chips hold, kept in files on the Mac. A dump is never written to:
+// What the console's storage chips hold, kept in files on the host. A dump is never written to:
 // what the console writes is kept apart and saved next to the dump as "<dump>.overlay".
 
 namespace host {
@@ -25,12 +25,13 @@ public:
     void ReadPage(uint32_t page, uint8_t out[kPageBytes]);
     void WritePage(uint32_t page, const uint8_t in[kPageBytes]);
     // Writes the changed pages to the overlay file; nothing if there are none or no dump was opened.
-    void Save() const;
+    void Save();
 
 private:
     std::ifstream file_;
     uint32_t totalPages_ = 0;
     std::string overlayPath_;
+    bool changed_ = false;   // loaded pages alone never trigger a rewrite
     std::unordered_map<uint32_t, std::array<uint8_t, kPageBytes>> dirty_;
 };
 
@@ -38,6 +39,7 @@ private:
 // what was written.
 class SectorImage {
 public:
+    ~SectorImage();
     enum class Opened { Ok, NoImage, NoOverlay };
     Opened Open(const std::string& path);
     uint32_t Sectors() const { return totalSectors_; }

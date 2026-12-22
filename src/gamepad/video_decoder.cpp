@@ -1,11 +1,11 @@
 // See video_decoder.h.
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "gamepad/video_decoder.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
-#include <VideoToolbox/VideoToolbox.h>
+#include "host/video/ffmpeg_h264.h"
 
 #define VDEC_IRQ 18
 #define PIC_W 854
@@ -30,10 +30,7 @@ struct VideoDecoder::Impl {
     bool have_decoded = false, have_shown = false;
     unsigned long n_pictures = 0, n_errors = 0;
 
-    /* ------------------------------------------------------------ the Mac's decoder */
-    VTDecompressionSessionRef session = nullptr;
-    CMVideoFormatDescriptionRef format = nullptr;
-
+    /* ------------------------------------------------------------ the host's decoder */
     struct Bits { uint8_t *p; size_t n, cap; uint32_t acc; int bits; };
     static void PutByte(Bits *b, uint8_t v) {
         if (b->n == b->cap) { b->cap = b->cap ? b->cap * 2 : 256; b->p = (uint8_t *)realloc(b->p, b->cap); }
@@ -52,67 +49,50 @@ struct VideoDecoder::Impl {
     static void PutSe(Bits *b, int v) { PutUe(b, v > 0 ? (uint32_t)(2 * v - 1) : (uint32_t)(-2 * v)); }
     static void PutTrailing(Bits *b) { PutBits(b, 1, 1); while (b->bits) PutBits(b, 0, 1); }
 
-    static void Output(void *ctx, void *frame_ctx, OSStatus st, VTDecodeInfoFlags flags, CVImageBufferRef img, CMTime pts, CMTime dur) {
-        if (st != noErr || !img) return;
-        Impl& self = *static_cast<Impl *>(ctx);
-        auto& decoded = self.decoded; bool& have_decoded = self.have_decoded;
-        CVPixelBufferLockBaseAddress(img, kCVPixelBufferLock_ReadOnly);
-        const uint8_t *base = (const uint8_t *)CVPixelBufferGetBaseAddress(img);
-        size_t stride = CVPixelBufferGetBytesPerRow(img), w = CVPixelBufferGetWidth(img), h = CVPixelBufferGetHeight(img);
-        if (base) {
-            for (size_t y = 0; y < PIC_H && y < h; y++) memcpy(&decoded[y * PIC_W], base + y * stride, (w < PIC_W ? w : PIC_W) * 4);
-            have_decoded = true;
+    /* The stream's parameter sets, which the GamePad's decoder holds in itself: the encoder sends slices alone. */
+    static void BuildParameterSets(Bits *sps, Bits *pps) {
+        PutBits(sps, 0x67, 8); PutBits(sps, 77, 8); PutBits(sps, 0, 8); PutBits(sps, 31, 8);   /* main profile, level 3.1 */
+        PutUe(sps, 0);                   /* id */
+        PutUe(sps, 0);                   /* frame numbers of 4 bits */
+        PutUe(sps, 2);                   /* picture order: as decoded */
+        PutUe(sps, 1);                   /* one reference picture */
+        PutBits(sps, 0, 1);
+        PutUe(sps, 864 / 16 - 1); PutUe(sps, 480 / 16 - 1);
+        PutBits(sps, 1, 1);                   /* frames only */
+        PutBits(sps, 1, 1);
+        PutBits(sps, 1, 1); PutUe(sps, 0); PutUe(sps, (864 - PIC_W) / 2); PutUe(sps, 0); PutUe(sps, 0);   /* shown 854 wide */
+        PutBits(sps, 0, 1);
+        PutTrailing(sps);
+        PutBits(pps, 0x68, 8);
+        PutUe(pps, 0); PutUe(pps, 0);
+        PutBits(pps, 1, 1);                   /* CABAC */
+        PutBits(pps, 0, 1);
+        PutUe(pps, 0);
+        PutUe(pps, 0); PutUe(pps, 0);
+        PutBits(pps, 0, 1); PutBits(pps, 0, 2);
+        PutSe(pps, 32 - 26);             /* QP 32 */
+        PutSe(pps, 0);
+        PutSe(pps, 0);
+        PutBits(pps, 1, 1);                   /* the slice header says how the in-loop filter runs */
+        PutBits(pps, 1, 1);                   /* constrained intra prediction */
+        PutBits(pps, 0, 1);
+        PutTrailing(pps);
+    }
+
+    /* A unit's bytes with a 3 after two zeros where a start code could be read. */
+    static std::vector<uint8_t> Escape(const uint8_t *p, size_t n) {
+        std::vector<uint8_t> out; out.reserve(n + n / 2 + 4); int zeros = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (zeros >= 2 && p[i] <= 3) { out.push_back(3); zeros = 0; }
+            out.push_back(p[i]);
+            zeros = p[i] ? 0 : zeros + 1;
         }
-        CVPixelBufferUnlockBaseAddress(img, kCVPixelBufferLock_ReadOnly);
+        return out;
     }
 
-    bool SessionOpen(void) {
-        if (session) return true;
-        Bits sps = {}, pps = {};
-        PutBits(&sps, 0x67, 8); PutBits(&sps, 77, 8); PutBits(&sps, 0, 8); PutBits(&sps, 31, 8);   /* main profile, level 3.1 */
-        PutUe(&sps, 0);                   /* id */
-        PutUe(&sps, 0);                   /* frame numbers of 4 bits */
-        PutUe(&sps, 2);                   /* picture order: as decoded */
-        PutUe(&sps, 1);                   /* one reference picture */
-        PutBits(&sps, 0, 1);
-        PutUe(&sps, 864 / 16 - 1); PutUe(&sps, 480 / 16 - 1);
-        PutBits(&sps, 1, 1);                   /* frames only */
-        PutBits(&sps, 1, 1);
-        PutBits(&sps, 1, 1); PutUe(&sps, 0); PutUe(&sps, (864 - PIC_W) / 2); PutUe(&sps, 0); PutUe(&sps, 0);   /* shown 854 wide */
-        PutBits(&sps, 0, 1);
-        PutTrailing(&sps);
-        PutBits(&pps, 0x68, 8);
-        PutUe(&pps, 0); PutUe(&pps, 0);
-        PutBits(&pps, 1, 1);                   /* CABAC */
-        PutBits(&pps, 0, 1);
-        PutUe(&pps, 0);
-        PutUe(&pps, 0); PutUe(&pps, 0);
-        PutBits(&pps, 0, 1); PutBits(&pps, 0, 2);
-        PutSe(&pps, 32 - 26);             /* QP 32 */
-        PutSe(&pps, 0);
-        PutSe(&pps, 0);
-        PutBits(&pps, 1, 1);                   /* the slice header says how the in-loop filter runs */
-        PutBits(&pps, 1, 1);                   /* constrained intra prediction */
-        PutBits(&pps, 0, 1);
-        PutTrailing(&pps);
-        const uint8_t *sets[2] = { sps.p, pps.p }; size_t sizes[2] = { sps.n, pps.n };
-        OSStatus st = CMVideoFormatDescriptionCreateFromH264ParameterSets(NULL, 2, sets, sizes, 4, &format);
-        free(sps.p); free(pps.p);
-        if (st != noErr) { fprintf(stderr, "[vdec] the Mac's decoder refused the picture format (%d)\n", (int)st); return false; }
-        int fmt = kCVPixelFormatType_32BGRA;
-        CFNumberRef num = CFNumberCreate(NULL, kCFNumberIntType, &fmt);
-        const void *keys[1] = { kCVPixelBufferPixelFormatTypeKey }, *vals[1] = { num };
-        CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, vals, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-        VTDecompressionOutputCallbackRecord cb = { Output, this };
-        st = VTDecompressionSessionCreate(NULL, format, NULL, attrs, &cb, &session);
-        CFRelease(attrs); CFRelease(num);
-        if (st != noErr) { fprintf(stderr, "[vdec] the Mac's decoder could not be opened (%d)\n", (int)st); session = NULL; return false; }
-        return true;
-    }
-
-    /* one picture: `data` is the slice's CABAC data */
-    bool Decode(const uint8_t *data, size_t n, bool idr) {
-        if (!SessionOpen()) return false;
+    /* One picture's slice unit (escaped): the header the GamePad's decoder puts in front, then `data`, the slice's
+       CABAC data. */
+    std::vector<uint8_t> BuildSlice(const uint8_t *data, size_t n, bool idr) const {
         Bits b = {};
         PutBits(&b, idr ? 0x65 : 0x41, 8);
         PutUe(&b, 0);                             /* first macroblock */
@@ -127,31 +107,58 @@ struct VideoDecoder::Impl {
         PutUe(&b, 0); PutSe(&b, 0); PutSe(&b, 0);   /* in-loop filter on, no offsets */
         while (b.bits) PutBits(&b, 1, 1);              /* fill to a whole byte with ones */
         for (size_t i = 0; i < n; i++) PutByte(&b, data[i]);
-        /* length in front; a 3 after two zeros where a start code could be read */
-        size_t cap = b.n + b.n / 2 + 8; uint8_t *out = (uint8_t *)malloc(cap); size_t o = 4; int zeros = 0;
-        for (size_t i = 0; i < b.n; i++) {
-            if (zeros >= 2 && b.p[i] <= 3) { out[o++] = 3; zeros = 0; }
-            out[o++] = b.p[i];
-            zeros = b.p[i] ? 0 : zeros + 1;
-        }
+        std::vector<uint8_t> out = Escape(b.p, b.n);
         free(b.p);
-        uint32_t len = (uint32_t)(o - 4);
-        out[0] = (uint8_t)(len >> 24); out[1] = (uint8_t)(len >> 16); out[2] = (uint8_t)(len >> 8); out[3] = (uint8_t)len;
-        CMBlockBufferRef block = NULL; CMSampleBufferRef sample = NULL; bool ok = false;
-        if (CMBlockBufferCreateWithMemoryBlock(NULL, out, o, kCFAllocatorMalloc, NULL, 0, o, 0, &block) == noErr) {
-            size_t size = o;
-            if (CMSampleBufferCreateReady(NULL, block, format, 1, 0, NULL, 1, &size, &sample) == noErr) {
-                VTDecodeInfoFlags info = 0; bool before = have_decoded; have_decoded = false;
-                OSStatus st = VTDecompressionSessionDecodeFrame(session, sample, 0, NULL, &info);
-                ok = st == noErr && have_decoded;
-                if (!ok) have_decoded = before;
-                if (!ok && trace) fprintf(stderr, "[vdec] the Mac's decoder: error %d on a%s picture of %zu bytes\n", (int)st, idr ? " key" : "", n);
-                CFRelease(sample);
-            }
-            CFRelease(block);
-        } else free(out);
-        return ok;
+        return out;
     }
+
+    /* FFmpeg's decoder; its 4:2:0 picture is made BGRA here with the BT.601 video-range matrix (the stream says
+       nothing of its colours; BT.601 is what a decoder assumes for standard-definition video). */
+    host::FfH264 dec;
+    std::vector<uint8_t> paramSets;          /* Annex B, sent before every picture */
+
+    bool SessionOpen(void) {
+        if (!paramSets.empty()) return true;
+        Bits sps = {}, pps = {};
+        BuildParameterSets(&sps, &pps);
+        const std::vector<uint8_t> s = Escape(sps.p, sps.n), p = Escape(pps.p, pps.n);
+        free(sps.p); free(pps.p);
+        host::FfH264::Append(paramSets, s.data(), s.size());
+        host::FfH264::Append(paramSets, p.data(), p.size());
+        return true;
+    }
+
+    static uint8_t Clamp8(int v) { return uint8_t(v < 0 ? 0 : v > 255 ? 255 : v); }
+
+    bool Decode(const uint8_t *data, size_t n, bool idr) {
+        if (!SessionOpen()) return false;
+        std::vector<uint8_t> stream = paramSets;
+        const std::vector<uint8_t> nal = BuildSlice(data, n, idr);
+        host::FfH264::Append(stream, nal.data(), nal.size());
+        host::FfH264::Frame f;
+        if (!dec.Decode(stream.data(), stream.size(), f)) {
+            if (trace) fprintf(stderr, "[vdec] FFmpeg's decoder: no picture from a%s picture of %zu bytes\n", idr ? " key" : "", n);
+            return false;
+        }
+        const uint32_t w = f.width < PIC_W ? f.width : PIC_W, h = f.height < PIC_H ? f.height : PIC_H;
+        for (uint32_t y = 0; y < h; y++) {
+            const uint8_t *yr = f.y + size_t(y) * f.yStride;
+            uint8_t *dst = reinterpret_cast<uint8_t *>(&decoded[size_t(y) * PIC_W]);
+            for (uint32_t x = 0; x < w; x++) {
+                int cb, cr;
+                if (f.uv) { const uint8_t *c = f.uv + size_t(y / 2) * f.uvStride + (x & ~1u); cb = c[0]; cr = c[1]; }
+                else { cb = f.u[size_t(y / 2) * f.uStride + x / 2]; cr = f.v[size_t(y / 2) * f.vStride + x / 2]; }
+                const int c = 298 * (int(yr[x]) - 16), d = cb - 128, e = cr - 128;
+                dst[4 * x + 0] = Clamp8((c + 516 * d + 128) >> 8);             /* B */
+                dst[4 * x + 1] = Clamp8((c - 100 * d - 208 * e + 128) >> 8);   /* G */
+                dst[4 * x + 2] = Clamp8((c + 409 * e + 128) >> 8);             /* R */
+                dst[4 * x + 3] = 255;
+            }
+        }
+        have_decoded = true;
+        return true;
+    }
+    void SessionClose(void) { dec.Reset(); paramSets.clear(); }
 
     /* ------------------------------------------------------------ the registers */
     void UpdateInterrupt(void) {
@@ -249,10 +256,9 @@ struct VideoDecoder::Impl {
         soc.Map(0xf0008c00, 0x100, "veng", [this](uint32_t off, int size) { return EngineRead(off, size); }, [this](uint32_t off, uint32_t val, int size) { EngineWrite(off, val, size); });
     }
 
-    /* the system chip loses power: the Mac's decoder is given back */
+    /* the system chip loses power: the host's decoder is given back */
     ~Impl() {
-        if (session) { VTDecompressionSessionWaitForAsynchronousFrames(session); VTDecompressionSessionInvalidate(session); CFRelease(session); session = NULL; }
-        if (format) { CFRelease(format); format = NULL; }
+        SessionClose();
     }
 };
 

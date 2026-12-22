@@ -1,4 +1,5 @@
 #include "host/radio/softap.h"
+#include "host/platform.h"
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <openssl/rand.h>
@@ -882,7 +883,7 @@ bool SoftAp::SendWakePacket(const uint8_t* eth, size_t len, const uint8_t key[16
     // saturating airtime or overflowing the USB bulk-OUT FIFO.
     wakeTxStop_.store(false, std::memory_order_release);
     wakeTxThread_ = std::thread([this, radio, da, sa, k, plain = std::move(plain)] {
-        pthread_setname_np("USB-WiFi-Wake");
+        host::SetThreadName("USB-WiFi-Wake");
         std::vector<uint8_t> frame;
         constexpr int kBurstFrames = 352;
         constexpr int kNumBursts = 8;
@@ -992,7 +993,7 @@ void SoftAp::HandleRxFrame(const uint8_t* frame, size_t len, const RadioRxMeta& 
                     if (p + 2 + el > len) break;
                     if (id == 0) {
                         const bool exact = (el == cfg_.ssid.size() && std::memcmp(frame + p + 2, cfg_.ssid.data(), el) == 0);
-                        if (exact || (el == 0 && !streaming)) {
+                        if (exact || (el == 0 && (!streaming || FindStationLocked(a2) != nullptr))) {
                             match = true;
                         }
                         break;
@@ -1019,6 +1020,13 @@ void SoftAp::HandleRxFrame(const uint8_t* frame, size_t len, const RadioRxMeta& 
             } else if ((sub == 0 || sub == 2) && forUs && len >= 28) { // Assoc / Reassoc Request
                 const bool reassoc = (sub == 2);
                 Station* st = FindStationLocked(a2);
+                if (st && st->hs == HandshakeState::Authorized) {
+                    // Station re-associated (e.g. real GamePad rebooted into Wii display mode
+                    // without an observed Disassoc): notify DRH of the prior link drop first so
+                    // it resets its DHCP/HID/video state cleanly before the new WPA2 handshake.
+                    std::memcpy(leftMac, st->mac, 6);
+                    fireLeft = true;
+                }
                 if (!st && stations_.size() >= std::max<uint32_t>(1, cfg_.maxAssoc)) {
                     // Evict oldest if full (e.g. GamePad reconnecting cleanly)
                     if (!stations_.empty()) {
@@ -1263,8 +1271,8 @@ bool SoftAp::SendEthernet(const uint8_t* ethFrame, size_t len) {
 }
 
 void SoftAp::BeaconLoop() {
-    pthread_setname_np("USB-WiFi-Bcn");
-    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    host::SetThreadName("USB-WiFi-Bcn");
+    host::SetThreadInteractive();
     auto nextBeacon = std::chrono::steady_clock::now();
     while (running_.load(std::memory_order_acquire)) {
         const auto now = std::chrono::steady_clock::now();

@@ -1,4 +1,5 @@
-#include "debug/debug.h"
+#include "debug/switches.h"
+#include "host/platform.h"
 #include <cstdlib>
 #include "console/latte/gpu/gpu.h"
 #include <unordered_set>
@@ -262,6 +263,14 @@ void LatteGpu::WriteReg(uint32_t offset, uint32_t val) {
                 auto it = regs_.find(lockReg);
                 const bool locked = (it != regs_.end()) && ((it->second & 0x00010000u) != 0);
                 if (!locked) LatchOverlay(pipeIdx);
+            }
+        }
+        if (offset == 0x6110u || offset == 0x6118u || offset == 0x6910u || offset == 0x6918u ||
+            offset == 0x6184u || offset == 0x6984u) {
+            const uint32_t base = val & ~0xFFu;
+            if (base != 0u) {
+                if (scanoutBases_.size() >= 16u && !scanoutBases_.count(base)) scanoutBases_.clear();
+                scanoutBases_.insert(base);
             }
         }
         if (offset == 0x6110) { // D1GRPH_PRIMARY_SURFACE_ADDRESS written: one frame handed to the TV
@@ -569,6 +578,33 @@ void LatteGpu::ProcessPm4Packet(uint32_t hdr, const uint32_t* body, uint32_t cou
             else if (!pendingLinearWrites_.empty())
                 pendingLinearWrites_.erase(base);
         };
+        // A D32 fill can initialize storage later bound as RGBA8. Defer that
+        // view until needed so ordinary depth clears don't allocate colour images.
+        auto useDepthFill = [&](uint32_t base, uint32_t pitch, uint32_t height) {
+            auto it = pendingDepthFills_.find(base);
+            if (it == pendingDepthFills_.end()) return;
+            const auto fill = it->second;
+            pendingDepthFills_.erase(it);
+            if (pitch != fill.pitch || height != fill.height) return;
+            float rgba[4];
+            for (int k = 0; k < 4; ++k) rgba[k] = float((fill.bits >> (8 * k)) & 255u) / 255.0f;
+            renderer_.InvalidateRenderTarget(base);
+            if (renderer_.GpuClear(base, pitch == 864u ? 854u : pitch, height, pitch, 26u, false, rgba)) {
+                linearCbBases_.insert(base);
+                renderer_.NotifyColorBufferWritten(base);
+            } else if (auto* ptr = bus_.GetPhysPtr(base, pitch * height * 4u)) {
+                for (size_t i = 0; i < size_t(pitch) * height; ++i)
+                    std::memcpy(ptr + i * 4, &fill.bits, 4);
+                renderer_.NotifyColorBufferWritten(base, pitch, height);
+            }
+        };
+        if (!pendingDepthFills_.empty()) {
+            if (regs_[0x28800u] & 4u) pendingDepthFills_.erase(regs_[0x2800Cu] << 8);
+            if (((cb0Info >> 2) & 63u) == 26u) {
+                const uint32_t pitch = ((cb0Size & 1023u) + 1u) * 8u;
+                useDepthFill(cb0Base, pitch, ((cb0Size >> 10 & 0xfffffu) + 1u) * 64u / pitch);
+            }
+        }
         // CB_COLOR_CONTROL special operation 7 (resolve box): the chip copies colour target 0 into colour
         // target 1 instead of drawing. GX2CopyColorBufferToScanBuffer uses it when the colour buffer already
         // has the scan buffer's size and format (Mii Maker); the Wii U Menu uses a textured draw instead.
@@ -824,38 +860,40 @@ void LatteGpu::ProcessPm4Packet(uint32_t hdr, const uint32_t* body, uint32_t cou
                     (dbCtl & 0x76u) == 0x76u && stencilAlwaysOk && // depth test + write, ALWAYS, stencil passes all
                     (regs_[0x8958u] & 0x3Fu) == 0x11u && vtxCnt == 4 && !fsStart &&
                     pos[6] == z && pos[10] == z && pos[14] == z;
-                const bool constantDepthD32 = constantDepth && dbFmt == 6u &&
-                    dbSize == cb0Size && regs_[0x28004u] == 0 && !(dbCtl & 1u);
+                // The draw can stop at the logical edge of the last tile.
+                // Check the quad itself, since the clear may use an unrestricted scissor.
+                const auto covers = [&](uint32_t pitch, uint32_t h, bool macro) {
+                    const float right = std::bit_cast<float>(pos[4]);
+                    const float bottom = std::bit_cast<float>(pos[9]);
+                    return std::bit_cast<float>(pos[0]) == 0 && std::bit_cast<float>(pos[1]) == 0 &&
+                           pos[0] == pos[12] && pos[1] == pos[5] && pos[4] == pos[8] && pos[9] == pos[13] &&
+                           right > float(pitch) - (macro ? 32 : 8) && right <= pitch &&
+                           bottom > float(h) - (macro ? 16 : 8) && bottom <= h;
+                };
+                const bool dbMacro = ((regs_[0x28010u] >> 15) & 15u) >= 4u;
+                const bool constantDepthD32 = constantDepth && dbFmt == 6u && dbSize != 0u &&
+                    regs_[0x28004u] == 0 && !(dbCtl & 1u) && covers(dbPitch, dbH, dbMacro);
                 bool gpuDone = false;
-                if (constantDepthD32 && !colorWriteEn && cb0Fmt == 0 && dbBase == cb0Base) {
-                    // Preserve raw Z bits for D32 surfaces reinterpreted as RGBA8.
+                uint32_t rectW = dstW, rectH = dstH;
+                if (constantDepthD32 && !colorWriteEn && cb0Fmt == 0) {
+                    // A full D32 fill can initialize storage subsequently bound as RGBA8.
+                    // With colour disabled, CB_COLOR0_BASE and SIZE can still describe an unrelated surface.
                     const uint32_t bits = depthClearEn ? regs_[0x2802Cu] : z;
-                    renderer_.GpuClearDepth(cb0Base, dstW, dstH, dstPitch, cb0Fmt, std::bit_cast<float>(bits), dbBase, dbStencil);
-                    float rgba[4];
-                    for (int k = 0; k < 4; ++k) rgba[k] = float((bits >> (8 * k)) & 255u) / 255.0f;
-                    renderer_.InvalidateRenderTarget(cb0Base);
-                    gpuDone = renderer_.GpuClear(cb0Base, dstW, dstH, dstPitch, cb0Fmt, false, rgba);
-                    if (!gpuDone) {
-                        for (size_t i = 0; i < size_t(dstPitch) * dstH; ++i)
-                            std::memcpy(dstPtr + i * 4, &bits, 4);
-                        renderer_.NotifyColorBufferWritten(cb0Base, dstPitch, dstH);
-                        break;
-                    }
+                    renderer_.GpuClearDepth(dbBase, dbW, dbH, dbPitch, cb0Fmt, std::bit_cast<float>(bits), dbBase, dbStencil);
+                    pendingDepthFills_[dbBase] = {dbPitch, dbH, bits};
+                    if (dbBase == cb0Base) useDepthFill(dbBase, dbPitch, dbH);
+                    break;
                 } else if (psUsesTex) {
+                    // The texture covers the quad, excluding any final tile padding.
+                    if (!fsStart && vtxCnt == 4 && covers(dstPitch, dstH, ((cb0Info >> 8) & 15u) >= 4u)) {
+                        rectW = std::min(dstW, uint32_t(std::bit_cast<float>(pos[4])));
+                        rectH = uint32_t(std::bit_cast<float>(pos[9]));
+                    }
+                    if (!pendingDepthFills_.empty() && (w1 >> 26) == 26u)
+                        useDepthFill(texAddr, texPitch, texH);
                     if (texAddr != 0 && linearCbBases_.count(texAddr) != 0)
-                        gpuDone = renderer_.GpuBlit(cb0Base, dstW, dstH, dstPitch, cb0Fmt, texAddr, texW, texH);
+                        gpuDone = renderer_.GpuBlit(cb0Base, dstW, dstH, dstPitch, cb0Fmt, texAddr, texW, texH, false, rectW, rectH);
                 } else {
-                    // The draw can stop at the logical edge of the last tile.
-                    // Check the quad itself, since the clear may use an unrestricted scissor.
-                    const auto covers = [&](uint32_t pitch, uint32_t h, bool macro) {
-                        const float right = std::bit_cast<float>(pos[4]);
-                        const float bottom = std::bit_cast<float>(pos[9]);
-                        return std::bit_cast<float>(pos[0]) == 0 && std::bit_cast<float>(pos[1]) == 0 &&
-                               pos[0] == pos[12] && pos[1] == pos[5] && pos[4] == pos[8] && pos[9] == pos[13] &&
-                               right > float(pitch) - (macro ? 32 : 8) && right <= pitch &&
-                               bottom > float(h) - (macro ? 16 : 8) && bottom <= h;
-                    };
-                    const bool dbMacro = ((regs_[0x28010u] >> 15) & 15u) >= 4u;
                     const bool depthFill = depthClearEn || (constantDepth && dbSize != 0u && covers(dbPitch, dbH, dbMacro));
                     if (depthFill || stencilFill >= 0) {
                         float clearD = depthClearEn ? 1.0f : std::bit_cast<float>(z);
@@ -899,11 +937,10 @@ void LatteGpu::ProcessPm4Packet(uint32_t hdr, const uint32_t* body, uint32_t cou
                     const uint8_t* srcPtr = bus_.GetPhysPtr(texAddr, texPitch * texH * 4u);
                     if (srcPtr) {
                         bool srcIsLinear = (texTileMode == 0 || texTileMode == 1 || linearCbBases_.count(texAddr) != 0);
-                        uint32_t dstW = (dstPitch == 864u) ? 854u : dstPitch;
-                        for (uint32_t y = 0; y < dstH; y++) {
-                            uint32_t sy = (y * texH) / dstH;
-                            for (uint32_t x = 0; x < dstW; x++) {
-                                uint32_t sx = (x * texW) / dstW;
+                        for (uint32_t y = 0; y < rectH; y++) {
+                            uint32_t sy = (y * texH) / rectH;
+                            for (uint32_t x = 0; x < rectW; x++) {
+                                uint32_t sx = (x * texW) / rectW;
                                 uint32_t srcOff = 0;
                                 if (srcIsLinear) {
                                     // Linear general / linear aligned / already-linear CB0 surface
@@ -964,6 +1001,26 @@ void LatteGpu::ProcessPm4Packet(uint32_t hdr, const uint32_t* body, uint32_t cou
         }
         break;
     }
+    case 0x39: // IT_MEM_SEMAPHORE: 64-bit little-endian semaphore signal (+1) / wait (-1) in RAM
+        if (count >= 2) {
+            renderer_.ResolveDeferredWrites(bus_);
+            uint32_t addr = body[0] & ~7u;
+            uint32_t sel = (body[1] >> 29) & 7u;
+            if (addr != 0 && (sel == 6u || sel == 7u)) {
+                uint64_t lo = __builtin_bswap32(bus_.Read32(addr));
+                uint64_t hi = __builtin_bswap32(bus_.Read32(addr + 4u));
+                uint64_t val = (hi << 32) | lo;
+                if (sel == 6u) { // SEM_SEL_SIGNAL: increment 64-bit little-endian counter
+                    val += 1u;
+                } else if (val > 0) { // SEM_SEL_WAIT: decrement when non-zero
+                    val -= 1u;
+                }
+                bus_.Write32(addr, __builtin_bswap32(uint32_t(val)));
+                bus_.Write32(addr + 4u, __builtin_bswap32(uint32_t(val >> 32)));
+                bus_.InvalidatePpcReservations(addr);
+            }
+        }
+        break;
     case 0x3C: // IT_WAIT_REG_MEM: wait until a register or memory word has a value. Everything here
         break; // completes in order, so the condition already holds.
     case 0x3D: // IT_MEM_WRITE
@@ -991,11 +1048,16 @@ void LatteGpu::ProcessPm4Packet(uint32_t hdr, const uint32_t* body, uint32_t cou
     case 0x47: // IT_EVENT_WRITE_EOP
         if (count >= 5) {
             // Publish pixels before the completion word or interrupt can
-            // wake a CPU waiting to read the surface.
+            // wake a CPU waiting to read the surface. Display scanout buffers stay GPU-resident
+            // (ScanoutTexture / ReadRenderTargetRgba8 read them straight from Metal without CPU RAM).
             renderer_.ResolveDeferredWrites(bus_);
-            for (uint32_t base : pendingLinearWrites_)
-                renderer_.FlushRenderTarget(bus_, base);
+            bool kickedScanout = false;
+            for (uint32_t base : pendingLinearWrites_) {
+                if (scanoutBases_.count(base)) kickedScanout = true;
+                else renderer_.FlushRenderTarget(bus_, base);
+            }
             pendingLinearWrites_.clear();
+            if (kickedScanout) renderer_.SubmitFrame();
             uint32_t swap = body[1] & 3u;
             uint32_t addrLo = body[1] & ~3u;
             uint32_t dataSel = (body[2] >> 29) & 7u;
@@ -1114,7 +1176,7 @@ void LatteGpu::ProcessDmaRingBuffer() {
                 // faults.)
                 const size_t bytes = size_t(count) * 4u;
                 if (be == 0u || (be & 0xFFu) * 0x01010101u == be) std::memset(d, int(be & 0xFFu), bytes);
-                else memset_pattern4(d, &be, size_t(count) * 4u);
+                else host::FillPattern4(d, &be, size_t(count) * 4u);
             } else {
                 for (uint32_t i = 0; i < count; i++) bus_.Write32(dst + i * 4u, data);
             }

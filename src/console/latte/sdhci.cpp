@@ -226,6 +226,7 @@ void SdhciController::CommandForSlot(uint16_t cmdReg, uint16_t xferMode) {
     const uint8_t cmd = uint8_t((cmdReg >> 8) & 0x3Fu);
     const bool hasData = (cmdReg & 0x0020u) != 0;
     const bool dma = (xferMode & 0x0001u) != 0, multi = (xferMode & 0x0020u) != 0, counted = (xferMode & 0x0002u) != 0;
+    const uint32_t sector = sd_->SectorAddress(arg_);
     const Emmc::Answer answer = sd_->Command(cmd, arg_);
     if (answer.reply == Emmc::Reply::Silent) {
         if (trace) std::printf("[SDHCI:%s]   no answer\n", name_);
@@ -260,9 +261,9 @@ void SdhciController::CommandForSlot(uint16_t cmdReg, uint16_t xferMode) {
         if (answer.data == Emmc::Data::Bytes) data = sd_->Bytes();
         else {
             if (answer.data == Emmc::Data::ReadOne) blocks = 1;
-            blocks = uint32_t(std::min<uint64_t>(blocks, sd_->Sectors() - arg_));
+            blocks = uint32_t(std::min<uint64_t>(blocks, sd_->Sectors() - sector));
             data.resize(size_t(blocks) * 512u);
-            if (!sd_->Read(arg_, blocks, data.data())) { intStatus_ |= 0x00208000u; return; } // Data CRC Error: the block did not arrive whole
+            if (!sd_->Read(sector, blocks, data.data())) { intStatus_ |= 0x00208000u; return; } // Data CRC Error: the block did not arrive whole
             stop();
         }
         if (dma) {
@@ -279,18 +280,18 @@ void SdhciController::CommandForSlot(uint16_t cmdReg, uint16_t xferMode) {
     case Emmc::Data::WriteOne:
     case Emmc::Data::WriteMany: {
         if (answer.data == Emmc::Data::WriteOne) blocks = 1;
-        blocks = uint32_t(std::min<uint64_t>(blocks, sd_->Sectors() - arg_));
+        blocks = uint32_t(std::min<uint64_t>(blocks, sd_->Sectors() - sector));
         if (dma) {
             std::vector<uint8_t> data(size_t(blocks) * 512u);
             bus_.DmaRead(sdmaAddr_, data.data(), uint32_t(data.size()));
             sdmaAddr_ += uint32_t(data.size());
-            if (!sd_->Write(arg_, blocks, data.data())) std::fprintf(stderr, "[SDHCI:%s] the card's image could not be written\n", name_);
+            if (!sd_->Write(sector, blocks, data.data())) std::fprintf(stderr, "[SDHCI:%s] the card's image could not be written\n", name_);
             stop();
             blkSizeCount_ &= 0x0000FFFFu;
             intStatus_ |= 0x00000002u; // Transfer Complete
         } else {
             stop();                    // (the card model takes the blocks when the last has come through the port)
-            pio_.assign(size_t(blocks) * 512u, 0); pioPos_ = 0; pioBlock_ = 512; pioDir_ = Pio::Write; pioSectors_ = true; pioSector_ = arg_;
+            pio_.assign(size_t(blocks) * 512u, 0); pioPos_ = 0; pioBlock_ = 512; pioDir_ = Pio::Write; pioSectors_ = true; pioSector_ = sector;
             intStatus_ |= 0x00000010u; // Buffer Write Ready
         }
         return;

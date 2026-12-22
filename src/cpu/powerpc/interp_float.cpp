@@ -7,12 +7,25 @@
 
 namespace espresso {
 
+// The Espresso's multiply-adds round once (fused). Written out with std::fma: whether `a*c + b` is
+// fused is the host compiler's choice (arm64 fuses it, x86-64-v2 has no instruction for it).
+static inline double Fma(double a, double c, double b) { return std::fma(a, c, b); }
 // -(a*c + b) as the hardware computes it: fused multiply-add, then a sign flip. The volatile keeps
-// the compiler from merging the two into arm64 fnmadd, which yields +0 instead of -0 when the sum
-// cancels exactly.
+// the compiler from merging the two into one negated multiply-add, which yields +0 instead of -0 when
+// the sum cancels exactly.
 __attribute__((noinline)) static double negFma(double a, double c, double b) {
     volatile double r = std::fma(a, c, b);
     return -r;
+}
+// fctiw / fctiwz: to a 32-bit integer rounded by `rn` (FPSCR[RN]: 0 nearest even, 1 toward zero,
+// 2 toward +infinity, 3 toward -infinity), saturated; NaN gives 0x80000000. (PowerPC 750CL manual,
+// fctiw.) The FPSCR exception bits it would set are not kept, as elsewhere (ARCHITECTURE.md, gaps).
+static uint32_t ToInt32(double v, uint32_t rn) {
+    if (std::isnan(v)) return 0x80000000u;
+    double r = rn == 1u ? std::trunc(v) : rn == 2u ? std::ceil(v) : rn == 3u ? std::floor(v) : std::nearbyint(v);
+    if (r >= 2147483647.0) return 0x7FFFFFFFu;
+    if (r <= -2147483648.0) return 0x80000000u;
+    return uint32_t(int32_t(r));
 }
 void EspressoCore::ExecOp59(uint32_t insn) {
     if (!(msr & MSR_FP)) { RaiseException(EXC_FPU); return; }
@@ -28,8 +41,8 @@ void EspressoCore::ExecOp59(uint32_t insn) {
     case 21: res = double(float(fpr[fa] + fpr[fb])); break; // fadds
     case 24: res = double(float(1.0 / fpr[fb])); break;     // fres
     case 25: res = double(float(fpr[fa] * fpr[fc])); break; // fmuls
-    case 28: res = double(float(fpr[fa] * fpr[fc] - fpr[fb])); break;  // fmsubs
-    case 29: res = double(float(fpr[fa] * fpr[fc] + fpr[fb])); break;  // fmadds
+    case 28: res = double(float(Fma(fpr[fa], fpr[fc], -fpr[fb]))); break; // fmsubs
+    case 29: res = double(float(Fma(fpr[fa], fpr[fc], fpr[fb]))); break;  // fmadds
     case 30: res = double(float(negFma(fpr[fa], fpr[fc], -fpr[fb]))); break; // fnmsubs
     case 31: res = double(float(negFma(fpr[fa], fpr[fc], fpr[fb]))); break;  // fnmadds
     default:
@@ -56,8 +69,8 @@ void EspressoCore::ExecOp63(uint32_t insn) {
     case 23: fpr[fd] = (fpr[fa] >= 0.0) ? fpr[fc] : fpr[fb]; return; // fsel
     case 25: fpr[fd] = fpr[fa] * fpr[fc]; return;
     case 26: fpr[fd] = 1.0 / std::sqrt(fpr[fb]); return; // frsqrte
-    case 28: fpr[fd] = fpr[fa] * fpr[fc] - fpr[fb]; return;
-    case 29: fpr[fd] = fpr[fa] * fpr[fc] + fpr[fb]; return;
+    case 28: fpr[fd] = Fma(fpr[fa], fpr[fc], -fpr[fb]); return;
+    case 29: fpr[fd] = Fma(fpr[fa], fpr[fc], fpr[fb]); return;
     case 30: fpr[fd] = negFma(fpr[fa], fpr[fc], -fpr[fb]); return; // fused, then negated (keeps -0 like the hardware)
     case 31: fpr[fd] = negFma(fpr[fa], fpr[fc], fpr[fb]); return;
     default: break;
@@ -75,8 +88,8 @@ void EspressoCore::ExecOp63(uint32_t insn) {
     }
     case 12: fpr[fd] = double(float(fpr[fb])); break; // frsp
     case 14: case 15: { // fctiw / fctiwz
-        int32_t i = int32_t(fpr[fb]);
-        fpr[fd] = u64ToF64(0xFFF8000000000000ull | uint32_t(i));
+        const uint32_t i = ToInt32(fpr[fb], xo10 == 15u ? 1u : (fpscr & 3u));
+        fpr[fd] = u64ToF64(0xFFF8000000000000ull | i);
         break;
     }
     case 40:  fpr[fd] = -fpr[fb]; break;             // fneg
@@ -186,8 +199,8 @@ void EspressoCore::ExecOp4(uint32_t insn) {
     case 11: { double a = fpr[fc], b = fpr[fa] + ps1[fb]; fpr[fd] = double(float(a)); ps1[fd] = double(float(b)); return; } // ps_sum1
     case 12: { double s = fpr[fc]; fpr[fd] = double(float(fpr[fa]*s)); ps1[fd] = double(float(ps1[fa]*s)); return; } // ps_muls0
     case 13: { double s = ps1[fc]; fpr[fd] = double(float(fpr[fa]*s)); ps1[fd] = double(float(ps1[fa]*s)); return; } // ps_muls1
-    case 14: { double s = fpr[fc]; fpr[fd] = double(float(fpr[fa]*s + fpr[fb])); ps1[fd] = double(float(ps1[fa]*s + ps1[fb])); return; } // ps_madds0
-    case 15: { double s = ps1[fc]; fpr[fd] = double(float(fpr[fa]*s + fpr[fb])); ps1[fd] = double(float(ps1[fa]*s + ps1[fb])); return; } // ps_madds1
+    case 14: { double s = fpr[fc]; fpr[fd] = double(float(Fma(fpr[fa], s, fpr[fb]))); ps1[fd] = double(float(Fma(ps1[fa], s, ps1[fb]))); return; } // ps_madds0
+    case 15: { double s = ps1[fc]; fpr[fd] = double(float(Fma(fpr[fa], s, fpr[fb]))); ps1[fd] = double(float(Fma(ps1[fa], s, ps1[fb]))); return; } // ps_madds1
     case 18: fpr[fd] = double(float(fpr[fa] / fpr[fb])); ps1[fd] = double(float(ps1[fa] / ps1[fb])); return;
     case 20: fpr[fd] = double(float(fpr[fa] - fpr[fb])); ps1[fd] = double(float(ps1[fa] - ps1[fb])); return;
     case 21: fpr[fd] = double(float(fpr[fa] + fpr[fb])); ps1[fd] = double(float(ps1[fa] + ps1[fb])); return;
@@ -195,8 +208,8 @@ void EspressoCore::ExecOp4(uint32_t insn) {
     case 24: fpr[fd] = double(float(1.0 / fpr[fb])); ps1[fd] = double(float(1.0 / ps1[fb])); return; // ps_res
     case 25: fpr[fd] = double(float(fpr[fa] * fpr[fc])); ps1[fd] = double(float(ps1[fa] * ps1[fc])); return;
     case 26: fpr[fd] = double(float(1.0 / std::sqrt(fpr[fb]))); ps1[fd] = double(float(1.0 / std::sqrt(ps1[fb]))); return; // ps_rsqrte
-    case 28: fpr[fd] = double(float(fpr[fa]*fpr[fc] - fpr[fb])); ps1[fd] = double(float(ps1[fa]*ps1[fc] - ps1[fb])); return;
-    case 29: fpr[fd] = double(float(fpr[fa]*fpr[fc] + fpr[fb])); ps1[fd] = double(float(ps1[fa]*ps1[fc] + ps1[fb])); return;
+    case 28: fpr[fd] = double(float(Fma(fpr[fa], fpr[fc], -fpr[fb]))); ps1[fd] = double(float(Fma(ps1[fa], ps1[fc], -ps1[fb]))); return;
+    case 29: fpr[fd] = double(float(Fma(fpr[fa], fpr[fc], fpr[fb]))); ps1[fd] = double(float(Fma(ps1[fa], ps1[fc], ps1[fb]))); return;
     case 30: fpr[fd] = double(float(negFma(fpr[fa], fpr[fc], -fpr[fb]))); ps1[fd] = double(float(negFma(ps1[fa], ps1[fc], -ps1[fb]))); return;
     case 31: fpr[fd] = double(float(negFma(fpr[fa], fpr[fc], fpr[fb]))); ps1[fd] = double(float(negFma(ps1[fa], ps1[fc], ps1[fb]))); return;
     default: break;

@@ -1,5 +1,5 @@
 // STAND-IN for the radio and the home network: see network.h. This file takes the station's frames
-// apart and asks the Mac's sockets what has arrived; the answers the network gives itself are in
+// apart and asks the host's sockets what has arrived; the answers the network gives itself are in
 // services.cpp, the forwarding in nat.cpp.
 #include "host/network/network.h"
 #include <cstring>
@@ -77,7 +77,7 @@ bool Network::Send(const uint8_t* eth, size_t len) {
 }
 
 bool Network::Ready(int fd) const {
-    for (const auto& f : pollFds_) if (f.fd == fd) return f.revents != 0;
+    for (const auto& f : pollFds_) if (f.fd == decltype(f.fd)(fd)) return f.revents != 0;
     return true; // not asked about
 }
 
@@ -89,10 +89,10 @@ bool Network::Poll(size_t stationBacklog) {
     // something to report. This runs about two thousand times a second.
     pollFds_.clear();
     for (const auto& c : tcpConns_)
-        if (c.fd >= 0 && !c.dead) pollFds_.push_back({ c.fd, short(c.connected ? POLLIN : POLLOUT), 0 });
+        if (c.fd >= 0 && !c.dead) { pollfd p{}; p.fd = decltype(p.fd)(c.fd); p.events = short(c.connected ? POLLIN : POLLOUT); pollFds_.push_back(p); }
     for (const auto& u : udpSocks_)
-        if (u.fd >= 0) pollFds_.push_back({ u.fd, POLLIN, 0 });
-    if (!pollFds_.empty() && poll(pollFds_.data(), nfds_t(pollFds_.size()), 0) < 0)
+        if (u.fd >= 0) { pollfd p{}; p.fd = decltype(p.fd)(u.fd); p.events = POLLIN; pollFds_.push_back(p); }
+    if (!pollFds_.empty() && host::net::Poll(pollFds_.data(), nfds_t(pollFds_.size()), 0) < 0)
         for (auto& f : pollFds_) f.revents = POLLIN | POLLOUT; // could not ask: try each socket as before
 
     PollDns(queued);

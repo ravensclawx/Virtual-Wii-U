@@ -1,5 +1,5 @@
 // See wifi.h.
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "console/drh/wifi.h"
 #include "air/air.h"
 #include "host/radio/usb_air_bridge.h"

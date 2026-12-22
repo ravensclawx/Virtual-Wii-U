@@ -17,6 +17,7 @@ public:
         virtual ~Io() = default;
         virtual uint32_t IoRead(uint32_t addr, int size) = 0;
         virtual void IoWrite(uint32_t addr, int size, uint32_t val) = 0;
+        virtual void OnIcacheInvalidate() {}
     };
     DrhBus() : ram(new uint8_t[kRamSize]()) {}
     uint8_t* GetPhysPtr(uint32_t paddr, uint32_t size) override { return (paddr < kRamSize && size <= kRamSize - paddr) ? ram.get() + paddr : nullptr; }
@@ -32,6 +33,7 @@ public:
     Io* io = nullptr;
     bool irq = false;          // the interrupt controller's line to the core
     bool IrqLine() override { return irq; }
+    void InstructionCacheInvalidated() override { if (io) io->OnIcacheInvalidate(); }
 };
 
 } // namespace console

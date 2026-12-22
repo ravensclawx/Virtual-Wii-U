@@ -10,6 +10,7 @@ namespace console {
 
 class Ohci {
 public:
+    void HardwareReset();
     static constexpr int kPorts = 2;
     // Guest physical memory.
     std::function<uint8_t*(uint32_t addr, uint32_t len)> mem;

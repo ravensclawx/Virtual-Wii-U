@@ -38,7 +38,7 @@ void SoundIn::Advance() {
                 for (int i = 0; i < 16; i += 2) {
                     int16_t v = 0;
                     if (micMode_) {
-                        // Microphone path (mono 48 kHz from host): prime once to absorb CoreAudio jitter, and on
+                        // Microphone path (mono 48 kHz from host): prime once to absorb host audio jitter, and on
                         // any brief underrun smoothly decay instead of resetting primed_ (which caused 10 ms silence holes).
                         if (!primed_ && fifo_.size() >= 1440u) primed_ = true;
                         if (primed_) {

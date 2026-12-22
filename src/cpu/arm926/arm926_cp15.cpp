@@ -38,13 +38,17 @@ void Arm926::WriteCP15(uint32_t crn, uint32_t crm, uint32_t op1, uint32_t op2, u
     switch (crn) {
     case 1: {
         bool wasMmu = (cp15Sctlr_ & 1) != 0;
+        bool wasI = (cp15Sctlr_ & 0x1000u) != 0;
         cp15Sctlr_ = val;
         bool nowMmu = (cp15Sctlr_ & 1) != 0;
+        bool nowI = (cp15Sctlr_ & 0x1000u) != 0;
         if (wasMmu != nowMmu) {
             InvalidateTLB();
             std::printf("[ARM926%s] MMU %s (SCTLR=0x%08x, TTB=0x%08x, DACR=0x%08x, PC=0x%08x)\n", name_,
                         nowMmu ? "ENABLED" : "DISABLED", cp15Sctlr_, cp15Ttb_, cp15Dacr_, r[15]);
             if (nowMmu) bus_.InstructionCacheInvalidated();
+        } else if (wasI != nowI) {
+            InvalidateTLB();
         }
         return;
     }

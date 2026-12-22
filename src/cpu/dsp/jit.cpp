@@ -1,4 +1,4 @@
-// arm64 recompiler for the audio DSP.
+// x86-64 recompiler for the audio DSP, emitted with Xbyak (a port of the arm64 one at macos-final).
 //
 // Straight-line runs of DSP instructions are compiled to host code. Everything that carries the mixing
 // load (accumulator arithmetic, multiplies, the "extended" load/store halves of an opcode, register and
@@ -8,17 +8,21 @@
 // Registers stay in memory (they are 16-bit halves of 40-bit values, and the hot loops are short), so a
 // block needs no state write-back and can be left at any instruction.
 //
-//   x19 DspCore*     x20 &r_[0]     x21 data memory     x22 instructions left in this time slice
-//   x23/x24 values an extended opcode loaded, written to their registers after the main operation
+//   rbx DspCore*     r12 &r_[0]     r13 data memory     r14 instructions left in this time slice
+//   r15d/ebp values an extended opcode loaded, written to their registers after the main operation
+//   rax rcx rdx rsi rdi r8 r9: working values; r10 r11: temporaries of the emitting helpers below
 //
 // jit.dsp.off=1 uses the interpreter. jit.dsp.verify=1 runs every block in both and compares.
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "cpu/dsp/dsp.h"
-#include "cpu/a64_emit.h"
 
-#include <libkern/OSCacheControl.h>
-#include <pthread.h>
+#include <xbyak/xbyak.h>
+
+#if defined(_WIN32)
+#include <windows.h>
+#else
 #include <sys/mman.h>
+#endif
 
 #include <algorithm>
 #include <cstdio>
@@ -29,6 +33,9 @@
 namespace console {
 
 namespace {
+using namespace Xbyak;
+using namespace Xbyak::util;
+
 enum : uint32_t {
     AR0 = 0, IX0 = 4, WR0 = 8, ST0 = 12, ACH0 = 16, CR = 18, SR = 19,
     PRODL = 20, PRODM = 21, PRODH = 22, PRODM2 = 23,
@@ -36,6 +43,12 @@ enum : uint32_t {
 };
 constexpr size_t kCodeSize = 8u << 20;
 constexpr uint32_t kMaxBlock = 48;
+
+#if defined(_WIN32)
+const Reg64 A0 = rcx, A1 = rdx, A2 = r8, A3 = r9;
+#else
+const Reg64 A0 = rdi, A1 = rsi, A2 = rdx, A3 = rcx;
+#endif
 
 uint32_t InsnSize(uint16_t op) {
     if ((op & 0xFFE0u) == 0x0080u || (op & 0xFFE0u) == 0x00C0u || (op & 0xFFE0u) == 0x00E0u) return 2;
@@ -55,28 +68,34 @@ enum Kind { kNative, kFallback, kControl };
 // Flag effect of an instruction, for skipping flag computation nobody reads.
 enum Fx { fxNone, fxWrite, fxRead };
 struct Insn { uint16_t pc, op, imm; uint8_t size; Kind kind; Fx fx; bool flagsLive; };
+
+void* AllocCode() {
+#if defined(_WIN32)
+    return VirtualAlloc(nullptr, kCodeSize, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+#else
+    void* m = mmap(nullptr, kCodeSize, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return m == MAP_FAILED ? nullptr : m;
+#endif
+}
 } // namespace
 
-struct DspJit {
+struct DspJit : CodeGenerator {
     DspCore& c;
-    uint32_t* base = nullptr;
-    uint32_t* cur = nullptr;
-    uint32_t* limit = nullptr;
-    uint32_t* exitStub = nullptr;
-    int64_t (*enter)(DspCore*, uint16_t*, uint16_t*, int64_t, uint32_t*) = nullptr;
-    std::vector<uint32_t*> table = std::vector<uint32_t*>(65536, nullptr);
+    const uint8_t* exitStub = nullptr;
+    size_t codeStart = 0;
+    int64_t (*enter)(DspCore*, uint16_t*, int64_t, const void*) = nullptr;
+    std::vector<const uint8_t*> table = std::vector<const uint8_t*>(65536, nullptr);
     std::vector<uint8_t> blockLen = std::vector<uint8_t>(65536, 0);
     std::vector<uint8_t> verifyLeft = std::vector<uint8_t>(65536, 0);
     std::vector<uint8_t> loopEnd = std::vector<uint8_t>(65536, 0);
     std::vector<uint32_t> fallbackHist = std::vector<uint32_t>(65536, 0);
-    bool ok = false, verify = false, stats = false;
-    uint32_t offPc = 0, offSp = 0, offStack = 0;
+    bool verify = false, stats = false;
+    int32_t offPc = 0, offSp = 0, offStack = 0, offR = 0;
     uint64_t blocks = 0, mismatches = 0, ran = 0;
-    a64::Emitter e;
 
-    explicit DspJit(DspCore& core) : c(core) {}
+    DspJit(DspCore& core, void* mem) : CodeGenerator(kCodeSize, mem), c(core) {}
 
-    // ---- helpers the generated code calls ----
+    // ---- helpers the generated code calls (32-bit returns: the upper half of eax is then defined) ----
     static void H_Interp(DspCore* d, uint32_t pc) {
         d->pc_ = uint16_t(pc);
         if (d->jit_->stats) d->jit_->fallbackHist[d->Code(uint16_t(pc))]++;
@@ -88,185 +107,163 @@ struct DspJit {
     static uint32_t H_AddAr(DspCore* d, uint32_t reg, uint32_t ixReg) { return d->AddAr(int(reg), int16_t(d->r_[ixReg])); }
     static uint32_t H_SubAr(DspCore* d, uint32_t reg, uint32_t ixReg) { return d->SubAr(int(reg), int16_t(d->r_[ixReg])); }
 
-    // ---- raw encodings the shared emitter does not have ----
-    static uint32_t R(uint32_t reg) { return reg * 2u; }
-    void ldrh(int rt, uint32_t off, int rn = 20) { e.w(0x79400000u | (off >> 1) << 10 | uint32_t(rn) << 5 | uint32_t(rt)); }
-    void strh(int rt, uint32_t off, int rn = 20) { e.w(0x79000000u | (off >> 1) << 10 | uint32_t(rn) << 5 | uint32_t(rt)); }
-    void ldrshx(int rt, uint32_t off) { e.w(0x79800000u | (off >> 1) << 10 | 20u << 5 | uint32_t(rt)); }
-    void ldrsbx(int rt, uint32_t off) { e.w(0x39800000u | off << 10 | 20u << 5 | uint32_t(rt)); }
-    void ldrhIdx(int rt, int rn, int rm) { e.w(0x78605800u | uint32_t(rm) << 16 | uint32_t(rn) << 5 | uint32_t(rt)); } // [xn, wm, uxtw #1]
-    void strhIdx(int rt, int rn, int rm) { e.w(0x78205800u | uint32_t(rm) << 16 | uint32_t(rn) << 5 | uint32_t(rt)); }
-    void orrxLsl(int rd, int rn, int rm, uint32_t sh) { e.w(0xAA000000u | uint32_t(rm) << 16 | sh << 10 | uint32_t(rn) << 5 | uint32_t(rd)); }
-    void subx(int rd, int rn, int rm) { e.w(0xCB000000u | uint32_t(rm) << 16 | uint32_t(rn) << 5 | uint32_t(rd)); }
-    void andx(int rd, int rn, int rm) { e.w(0x8A000000u | uint32_t(rm) << 16 | uint32_t(rn) << 5 | uint32_t(rd)); }
-    void eorx(int rd, int rn, int rm) { e.w(0xCA000000u | uint32_t(rm) << 16 | uint32_t(rn) << 5 | uint32_t(rd)); }
-    void mulx(int rd, int rn, int rm) { e.w(0x9B007C00u | uint32_t(rm) << 16 | uint32_t(rn) << 5 | uint32_t(rd)); }
-    void negx(int rd, int rm) { e.w(0xCB0003E0u | uint32_t(rm) << 16 | uint32_t(rd)); }
-    void ubfmx(int rd, int rn, uint32_t immr, uint32_t imms) { e.w(0xD3400000u | immr << 16 | imms << 10 | uint32_t(rn) << 5 | uint32_t(rd)); }
-    void sbfmx(int rd, int rn, uint32_t immr, uint32_t imms) { e.w(0x93400000u | immr << 16 | imms << 10 | uint32_t(rn) << 5 | uint32_t(rd)); }
-    void lslx(int rd, int rn, uint32_t s) { if (s == 0) { if (rd != rn) e.movx(rd, rn); } else ubfmx(rd, rn, (64u - s) & 63u, 63u - s); }
-    void lsrx(int rd, int rn, uint32_t s) { if (s == 0) { if (rd != rn) e.movx(rd, rn); } else ubfmx(rd, rn, s, 63u); }
-    void asrx(int rd, int rn, uint32_t s) { if (s == 0) { if (rd != rn) e.movx(rd, rn); } else sbfmx(rd, rn, s, 63u); }
-    void sext40(int rd, int rn) { sbfmx(rd, rn, 0, 39); }
-    void ubfxx(int rd, int rn, uint32_t lsb, uint32_t width) { ubfmx(rd, rn, lsb, lsb + width - 1u); }
-    void cmpx0(int rn) { e.w(0xF100001Fu | uint32_t(rn) << 5); }
-    void subsix(int rd, int rn, uint32_t imm12) { e.w(0xF1000000u | imm12 << 10 | uint32_t(rn) << 5 | uint32_t(rd)); }
-    void cselx(int rd, int rn, int rm, a64::Cond cc) { e.w(0x9A800000u | uint32_t(rm) << 16 | uint32_t(cc) << 12 | uint32_t(rn) << 5 | uint32_t(rd)); }
-    void eorLsl1(int rd, int rn) { e.w(0x4A000000u | uint32_t(rn) << 16 | 1u << 10 | uint32_t(rn) << 5 | uint32_t(rd)); } // rd = rn ^ (rn << 1)
-    uint32_t* tbzX(int rt, uint32_t bit) { uint32_t* s = e.p; e.w(0x36000000u | (bit >> 5) << 31 | (bit & 31u) << 19 | uint32_t(rt)); return s; }
-    uint32_t* tbnzX(int rt, uint32_t bit) { uint32_t* s = e.p; e.w(0x37000000u | (bit >> 5) << 31 | (bit & 31u) << 19 | uint32_t(rt)); return s; }
-    uint32_t* bcc(a64::Cond cc) { uint32_t* s = e.p; e.bcond(cc, 0); return s; }
-    uint32_t* jmp() { uint32_t* s = e.p; e.b(0); return s; }
-    uint32_t* cbz(int rt) { uint32_t* s = e.p; e.cbz(rt, 0); return s; }
-    void here19(uint32_t* site) { a64::Patch19(site, e.p); }
-    void here14(uint32_t* site) { a64::Patch14(site, e.p); }
-    void hereB(uint32_t* site) { a64::PatchB(site, e.p); }
-    void call(const void* fn) { e.movi64(16, uint64_t(reinterpret_cast<uintptr_t>(fn))); e.blr(16); }
+    Address W(uint32_t reg) { return word[r12 + int(reg * 2u)]; }
+    Address B(uint32_t reg) { return byte[r12 + int(reg * 2u)]; }
+    void callFn(const void* fn) { mov(rax, uint64_t(reinterpret_cast<uintptr_t>(fn))); call(rax); }
+    // Calls clobber every working register; only rbx, r12-r15 and rbp survive them.
+    void callConst(const void* fn, uint32_t a, uint32_t b = 0) { mov(A0, rbx); mov(A1.cvt32(), a); mov(A2.cvt32(), b); callFn(fn); }
 
     // ---- register groups ----
-    void loadAcc(int d, uint32_t i) { // sign-extended 40-bit accumulator
-        ldrh(d, R(ACL0 + i)); ldrh(16, R(ACM0 + i)); orrxLsl(d, d, 16, 16);
-        ldrsbx(16, R(ACH0 + i)); orrxLsl(d, d, 16, 32);
+    void sext40(const Reg64& d) { shl(d, 24); sar(d, 24); }
+    void loadAcc(const Reg64& d, uint32_t i) { // sign-extended 40-bit accumulator
+        movzx(d.cvt32(), W(ACL0 + i)); movzx(r11d, W(ACM0 + i)); shl(r11, 16); or_(d, r11);
+        movsx(r11, B(ACH0 + i)); shl(r11, 32); or_(d, r11);
     }
-    void storeAcc(uint32_t i, int s) {
-        strh(s, R(ACL0 + i)); lsrx(16, s, 16); strh(16, R(ACM0 + i));
-        lsrx(16, s, 32); e.sxtb(16, 16); strh(16, R(ACH0 + i));
+    void storeAcc(uint32_t i, const Reg64& s) {
+        mov(W(ACL0 + i), s.cvt16()); mov(r11, s); shr(r11, 16); mov(W(ACM0 + i), r11w);
+        mov(r11, s); shr(r11, 32); movsx(r11d, r11b); mov(W(ACH0 + i), r11w);
     }
-    void loadAx(int d, uint32_t i) { ldrh(d, R(AXL0 + i)); ldrshx(16, R(AXH0 + i)); orrxLsl(d, d, 16, 16); }
-    void loadProd(int d) {
-        ldrh(d, R(PRODL)); ldrh(16, R(PRODM)); ldrh(17, R(PRODM2)); e.addx(16, 16, 17);
-        e.addx(d, d, 16, 16); ldrsbx(16, R(PRODH)); e.addx(d, d, 16, 32); sext40(d, d);
+    void loadAx(const Reg64& d, uint32_t i) { movzx(d.cvt32(), W(AXL0 + i)); movsx(r11, W(AXH0 + i)); shl(r11, 16); or_(d, r11); }
+    void loadProd(const Reg64& d) {
+        movzx(d.cvt32(), W(PRODL)); movzx(r11d, W(PRODM)); movzx(r10d, W(PRODM2)); add(r11, r10);
+        shl(r11, 16); add(d, r11); movsx(r11, B(PRODH)); shl(r11, 32); add(d, r11); sext40(d);
     }
-    void storeProd(int s) {
-        strh(s, R(PRODL)); lsrx(16, s, 16); strh(16, R(PRODM));
-        lsrx(16, s, 32); e.andImm(16, 16, 0xFFu); strh(16, R(PRODH)); strh(a64::ZR, R(PRODM2));
+    void storeProd(const Reg64& s) {
+        mov(W(PRODL), s.cvt16()); mov(r11, s); shr(r11, 16); mov(W(PRODM), r11w);
+        mov(r11, s); shr(r11, 32); movzx(r11d, r11b); mov(W(PRODH), r11w); mov(W(PRODM2), 0);
     }
-    void roundTo16(int d) { // the DSP's rounding of the low word (round half to even at bit 16)
-        ubfxx(16, d, 16, 1); e.addx(d, d, 16); e.movz(17, 0x7FFF); e.addx(d, d, 17);
-        lsrx(d, d, 16); lslx(d, d, 16);
+    void roundTo16(const Reg64& d) { // the DSP's rounding of the low word (round half to even at bit 16)
+        mov(r11, d); shr(r11, 16); and_(r11d, 1); add(d, r11); add(d, 0x7FFF); and_(d, -65536);
     }
-    void prodRound(int d) { loadProd(d); roundTo16(d); }
+    void prodRound(const Reg64& d) { loadProd(d); roundTo16(d); }
     // d = product of two registers in the mode SR selects. sign: 0 signed, 1 both unsigned when SU, 2 first unsigned when SU.
-    void emitMul(int d, uint32_t regA, uint32_t regB, int sign) {
-        ldrshx(d, R(regA)); ldrshx(17, R(regB)); ldrh(16, R(SR));
+    void emitMul(const Reg64& d, uint32_t regA, uint32_t regB, int sign) {
+        movsx(d, W(regA)); movsx(r10, W(regB)); movzx(r11d, W(SR));
         if (sign) {
-            uint32_t* skip = tbzX(16, 15);
-            ubfxx(d, d, 0, 16);
-            if (sign == 1) ubfxx(17, 17, 0, 16);
-            here14(skip);
+            Label skip;
+            test(r11d, 0x8000); jz(skip);
+            movzx(d.cvt32(), W(regA));
+            if (sign == 1) movzx(r10d, W(regB));
+            L(skip);
         }
-        mulx(d, d, 17);
-        uint32_t* noDouble = tbnzX(16, 13);
-        lslx(d, d, 1);
-        here14(noDouble);
+        imul(d, r10);
+        Label noDouble;
+        test(r11d, 0x2000); jnz(noDouble);
+        add(d, d);
+        L(noDouble);
     }
 
     // ---- flags ----
-    void flags64(int v, int carry = -1, int ovf = -1) { // v: sign-extended 40-bit result
-        ldrh(9, R(SR)); e.andImm(9, 9, 0xFFC0u);
-        if (carry >= 0) e.orr(9, 9, carry);
-        if (ovf >= 0) { e.orr(9, 9, ovf, 1); e.orr(9, 9, ovf, 7); }
-        cmpx0(v); e.cset(10, a64::EQ); e.orr(9, 9, 10, 2);
-        lsrx(10, v, 63); e.orr(9, 9, 10, 3);
-        e.sxtw(10, v); e.cmpx(10, v); e.cset(10, a64::NE); e.orr(9, 9, 10, 4);
-        eorLsl1(10, v); e.mvn(10, 10); e.lsr(10, 10, 31); e.orr(9, 9, 10, 5);
-        strh(9, R(SR));
+    void flags64(const Reg64& v, const Reg32* carry = nullptr, const Reg32* ovf = nullptr) { // v: sign-extended 40-bit result
+        movzx(r10d, W(SR)); and_(r10d, 0xFFC0);
+        if (carry) or_(r10d, *carry);
+        if (ovf) { mov(r11d, *ovf); shl(r11d, 1); or_(r10d, r11d); shl(r11d, 6); or_(r10d, r11d); }
+        test(v, v); setz(r11b); movzx(r11d, r11b); shl(r11d, 2); or_(r10d, r11d);
+        mov(r11, v); shr(r11, 63); shl(r11d, 3); or_(r10d, r11d);
+        movsxd(r11, v.cvt32()); cmp(r11, v); setne(r11b); movzx(r11d, r11b); shl(r11d, 4); or_(r10d, r11d);
+        mov(r11d, v.cvt32()); add(r11d, r11d); xor_(r11d, v.cvt32()); not_(r11d); shr(r11d, 31); shl(r11d, 5); or_(r10d, r11d);
+        mov(W(SR), r10w);
     }
-    void flags16(int v, int above = -1) { // v: zero-extended 16-bit result
-        ldrh(9, R(SR)); e.andImm(9, 9, 0xFFC0u);
-        e.cmpi(v, 0); e.cset(10, a64::EQ); e.orr(9, 9, 10, 2);
-        e.ubfx(10, v, 15, 1); e.orr(9, 9, 10, 3);
-        if (above >= 0) e.orr(9, 9, above, 4);
-        eorLsl1(10, v); e.mvn(10, 10); e.ubfx(10, 10, 15, 1); e.orr(9, 9, 10, 5);
-        strh(9, R(SR));
+    void flags16(const Reg32& v, const Reg32* above = nullptr) { // v: zero-extended 16-bit result
+        movzx(r10d, W(SR)); and_(r10d, 0xFFC0);
+        test(v, v); setz(r11b); movzx(r11d, r11b); shl(r11d, 2); or_(r10d, r11d);
+        mov(r11d, v); shr(r11d, 15); and_(r11d, 1); shl(r11d, 3); or_(r10d, r11d);
+        if (above) { mov(r11d, *above); shl(r11d, 4); or_(r10d, r11d); }
+        mov(r11d, v); add(r11d, r11d); xor_(r11d, v); not_(r11d); shr(r11d, 15); and_(r11d, 1); shl(r11d, 5); or_(r10d, r11d);
+        mov(W(SR), r10w);
     }
-    void stickyOverflow(int t) { // t bit 39 = overflow; only the sticky bit when the other flags are dead
-        uint32_t* skip = tbzX(t, 39);
-        ldrh(9, R(SR)); e.orrImm(9, 9, 0x80u); strh(9, R(SR));
-        here14(skip);
+    void stickyOverflow(const Reg64& t) { // t bit 39 = overflow; only the sticky bit when the other flags are dead
+        Label skip;
+        bt(t, 39); jnc(skip);
+        or_(W(SR), 0x80);
+        L(skip);
     }
-    // acc[d] += x1 (sub: -=), flags as the interpreter computes them. keep=false: compare only.
-    void addSub(uint32_t d, bool sub, bool keep, bool live) {
-        loadAcc(0, d);
-        if (sub) subx(2, 0, 1); else e.addx(2, 0, 1);
-        if (keep) storeAcc(d, 2);
-        sext40(2, 2);
-        if (sub) negx(5, 1);
-        eorx(4, 0, 2); eorx(5, sub ? 5 : 1, 2); andx(4, 4, 5);
+    // acc[d] += rcx (sub: -=), flags as the interpreter computes them. keep=false: compare only.
+    void addSub(uint32_t d, bool sub_, bool keep, bool live) {
+        loadAcc(rax, d);
+        mov(rdx, rax);
+        if (sub_) sub(rdx, rcx); else add(rdx, rcx);
+        if (keep) storeAcc(d, rdx);
+        sext40(rdx);
+        mov(r8, rcx);
+        if (sub_) neg(r8);
+        mov(rdi, rax); xor_(rdi, rdx); xor_(r8, rdx); and_(rdi, r8);
         if (live) {
-            e.cmpx(0, 2); e.cset(3, sub ? a64::HS : a64::HI);
-            ubfxx(4, 4, 39, 1);
-            flags64(2, 3, 4);
-        } else stickyOverflow(4);
+            cmp(rax, rdx);
+            if (sub_) setae(sil); else seta(sil);
+            movzx(esi, sil);
+            shr(rdi, 39); and_(edi, 1);
+            flags64(rdx, &esi, &edi);
+        } else stickyOverflow(rdi);
     }
-    void setAccFlags(uint32_t d, int v, bool live) { storeAcc(d, v); if (live) { sext40(v, v); flags64(v); } }
+    void setAccFlags(uint32_t d, const Reg64& v, bool live) { storeAcc(d, v); if (live) { sext40(v); flags64(v); } }
 
     // ---- data memory ----
-    // w1 = address; result in w0
+    // ecx = address (16 bits); result in eax
     void dread() {
-        e.lsr(16, 1, 8); e.cmpi(16, 0xFF);
-        uint32_t* fast = bcc(a64::NE);
-        e.movx(0, 19); call(reinterpret_cast<const void*>(&H_HwRead));
-        uint32_t* done = jmp();
-        here19(fast);
-        ldrhIdx(0, 21, 1);
-        hereB(done);
+        Label fast, done;
+        mov(r11d, ecx); shr(r11d, 8); cmp(r11d, 0xFF); jne(fast);
+        mov(A1.cvt32(), ecx); mov(A0, rbx); callFn(reinterpret_cast<const void*>(&H_HwRead));
+        jmp(done);
+        L(fast);
+        movzx(eax, word[r13 + rcx * 2]);
+        L(done);
     }
-    // w1 = address, w2 = value
+    // ecx = address, edx = value
     void dwrite() {
-        e.lsr(16, 1, 8); e.cmpi(16, 0xFF);
-        uint32_t* fast = bcc(a64::NE);
-        e.movx(0, 19); call(reinterpret_cast<const void*>(&H_HwWrite));
-        uint32_t* done = jmp();
-        here19(fast);
-        strhIdx(2, 21, 1);
-        hereB(done);
+        Label fast, done;
+        mov(r11d, ecx); shr(r11d, 8); cmp(r11d, 0xFF); jne(fast);
+        mov(r10d, ecx); mov(r11d, edx);
+        mov(A0, rbx); mov(A1.cvt32(), r10d); mov(A2.cvt32(), r11d);
+        callFn(reinterpret_cast<const void*>(&H_HwWrite));
+        jmp(done);
+        L(fast);
+        mov(word[r13 + rcx * 2], dx);
+        L(done);
     }
-    // w0 = register value as a store sees it (the middle word of an accumulator saturates in 40-bit mode)
+    // eax = register value as a store sees it (the middle word of an accumulator saturates in 40-bit mode)
     void readRegSat(uint32_t reg) {
-        ldrh(0, R(reg));
+        movzx(eax, W(reg));
         if (reg != ACM0 && reg != ACM1) return;
-        ldrh(3, R(SR));
-        uint32_t* plain = tbzX(3, 14);
-        loadAcc(1, reg - ACM0);
-        e.sxtw(2, 1); e.cmpx(2, 1);
-        uint32_t* fits = bcc(a64::EQ);
-        e.movz(0, 0x7FFF); e.movz(3, 0x8000);
-        cmpx0(1); e.csel(0, 0, 3, a64::GT);
-        here19(fits);
-        here14(plain);
+        Label plain, fits;
+        movzx(esi, W(SR)); bt(esi, 14); jnc(plain);
+        loadAcc(rcx, reg - ACM0);
+        movsxd(rdx, ecx); cmp(rdx, rcx); je(fits);
+        mov(eax, 0x7FFF); mov(esi, 0x8000); test(rcx, rcx); cmovle(eax, esi);
+        L(fits);
+        L(plain);
     }
-    void extendAcc(uint32_t reg, int v) { // after loading the middle word in 40-bit mode
+    void extendAcc(uint32_t reg, const Reg32& v) { // after loading the middle word in 40-bit mode
         if (reg != ACM0 && reg != ACM1) return;
-        ldrh(16, R(SR));
-        uint32_t* skip = tbzX(16, 14);
-        e.sbfm(16, v, 15, 15); strh(16, R(ACH0 + (reg - ACM0))); strh(a64::ZR, R(ACL0 + (reg - ACM0)));
-        here14(skip);
+        Label skip;
+        movzx(r11d, W(SR)); bt(r11d, 14); jnc(skip);
+        movsx(r11d, v.cvt16()); sar(r11d, 15); mov(W(ACH0 + (reg - ACM0)), r11w); mov(W(ACL0 + (reg - ACM0)), 0);
+        L(skip);
     }
-    void writeReg(uint32_t reg, int v) { // not for the stack registers
-        if (reg == ACH0 || reg == ACH0 + 1) { e.sxtb(16, v); strh(16, R(reg)); }
-        else if (reg == CR || reg == PRODH) { e.andImm(16, v, 0xFFu); strh(16, R(reg)); }
-        else strh(v, R(reg));
+    void writeReg(uint32_t reg, const Reg32& v) { // not for the stack registers
+        if (reg == ACH0 || reg == ACH0 + 1) { movsx(r11d, v.cvt8()); mov(W(reg), r11w); }
+        else if (reg == CR || reg == PRODH) { movzx(r11d, v.cvt8()); mov(W(reg), r11w); }
+        else mov(W(reg), v.cvt16());
         extendAcc(reg, v);
     }
 
     // ---- address registers ----
     void incAr(uint32_t a) {
-        ldrh(0, R(a)); ldrh(1, R(WR0 + a)); e.addi(2, 0, 1); e.eor(3, 2, 0);
-        e.orrImm(4, 1, 1u); e.lsl(4, 4, 1); e.sub(5, 2, 1); e.subi(5, 5, 1);
-        e.cmp(3, 4); e.csel(2, 5, 2, a64::HI); strh(2, R(a));
+        movzx(eax, W(a)); movzx(ecx, W(WR0 + a)); lea(edx, ptr[rax + 1]); mov(esi, edx); xor_(esi, eax);
+        mov(edi, ecx); or_(edi, 1); shl(edi, 1); mov(r8d, edx); sub(r8d, ecx); sub(r8d, 1);
+        cmp(esi, edi); cmova(edx, r8d); mov(W(a), dx);
     }
-    void decAr(uint32_t a) { e.movx(0, 19); e.movz(1, a); call(reinterpret_cast<const void*>(&H_DecAr)); strh(0, R(a)); }
-    void addAr(uint32_t a, uint32_t ixReg) { e.movx(0, 19); e.movz(1, a); e.movz(2, ixReg); call(reinterpret_cast<const void*>(&H_AddAr)); strh(0, R(a)); }
-    void subAr(uint32_t a, uint32_t ixReg) { e.movx(0, 19); e.movz(1, a); e.movz(2, ixReg); call(reinterpret_cast<const void*>(&H_SubAr)); strh(0, R(a)); }
+    void decAr(uint32_t a) { callConst(reinterpret_cast<const void*>(&H_DecAr), a); mov(W(a), ax); }
+    void addAr(uint32_t a, uint32_t ixReg) { callConst(reinterpret_cast<const void*>(&H_AddAr), a, ixReg); mov(W(a), ax); }
+    void subAr(uint32_t a, uint32_t ixReg) { callConst(reinterpret_cast<const void*>(&H_SubAr), a, ixReg); mov(W(a), ax); }
     void stepAr(uint32_t a, bool byIndex) { if (byIndex) addAr(a, IX0 + a); else incAr(a); }
     void arMode(uint32_t a, uint32_t mode) { if (mode == 1) decAr(a); else if (mode == 2) incAr(a); else if (mode == 3) addAr(a, IX0 + a); }
 
     // ---- extended opcodes ----
-    struct Pending { uint32_t reg; int host; };
+    struct Pending { uint32_t reg; Reg32 host; };
     Pending pend[2];
     int pendN = 0;
-    void pendFrom0(uint32_t reg) { int h = 23 + pendN; e.mov(h, 0); pend[pendN++] = { reg, h }; }
+    void pendFrom0(uint32_t reg) { const Reg32 h = pendN == 0 ? r15d : ebp; mov(h, eax); pend[pendN++] = { reg, h }; }
     void extPre(uint32_t ext) {
         pendN = 0;
         if (ext >= 0xC0u) {
@@ -274,22 +271,22 @@ struct DspJit {
             uint32_t sreg, reg0, reg1;
             if (s == 3) { sreg = (ext >> 5) & 1u; const uint32_t rreg = (ext >> 4) & 1u; reg0 = AXH0 + rreg; reg1 = AXL0 + rreg; }
             else { sreg = s; reg0 = AXL0 + ((ext >> 5) & 1u) * 2u; reg1 = AXL1 + ((ext >> 4) & 1u) * 2u; }
-            ldrh(1, R(sreg)); dread(); pendFrom0(reg0);
-            ldrh(1, R(3)); dread(); pendFrom0(reg1);
+            movzx(ecx, W(sreg)); dread(); pendFrom0(reg0);
+            movzx(ecx, W(3)); dread(); pendFrom0(reg1);
             stepAr(sreg, ext & 4u); stepAr(3, ext & 8u);
         } else if (ext >= 0x80u) {
             const uint32_t dreg = AXL0 + ((ext >> 4) & 3u), acm = ACM0 + (ext & 1u);
             const uint32_t storeAr = (ext & 2u) ? 0u : 3u, loadAr = (ext & 2u) ? 3u : 0u;
-            readRegSat(acm); e.mov(2, 0); ldrh(1, R(storeAr)); dwrite();
-            ldrh(1, R(loadAr)); dread(); pendFrom0(dreg);
+            readRegSat(acm); mov(edx, eax); movzx(ecx, W(storeAr)); dwrite();
+            movzx(ecx, W(loadAr)); dread(); pendFrom0(dreg);
             stepAr(0, ext & 4u); stepAr(3, ext & 8u);
         } else if (ext >= 0x40u) {
             const uint32_t dreg = AXL0 + ((ext >> 3) & 7u), s = ext & 3u;
-            ldrh(1, R(s)); dread(); pendFrom0(dreg);
+            movzx(ecx, W(s)); dread(); pendFrom0(dreg);
             stepAr(s, ext & 4u);
         } else if (ext >= 0x20u) {
             const uint32_t sreg = ACL0 + ((ext >> 3) & 3u), d = ext & 3u;
-            readRegSat(sreg); e.mov(2, 0); ldrh(1, R(d)); dwrite();
+            readRegSat(sreg); mov(edx, eax); movzx(ecx, W(d)); dwrite();
             stepAr(d, ext & 4u);
         } else if (ext >= 0x10u) {
             readRegSat(ACL0 + (ext & 3u)); pendFrom0(AXL0 + ((ext >> 2) & 3u));
@@ -304,7 +301,7 @@ struct DspJit {
         }
     }
     void extPost() {
-        for (int i = 0; i < pendN; i++) { strh(pend[i].host, R(pend[i].reg)); extendAcc(pend[i].reg, pend[i].host); }
+        for (int i = 0; i < pendN; i++) { mov(W(pend[i].reg), pend[i].host.cvt16()); extendAcc(pend[i].reg, pend[i].host); }
         pendN = 0;
     }
 
@@ -373,6 +370,15 @@ struct DspJit {
         return fxNone;
     }
 
+    // eax = new middle word of acc r; the flags of a logic operation
+    void logicResult(uint32_t r, bool live) {
+        mov(W(ACM0 + r), ax);
+        if (!live) return;
+        mov(r9d, eax);
+        loadAcc(rcx, r); movsxd(rdx, ecx); cmp(rdx, rcx); setne(r8b); movzx(r8d, r8b);
+        flags16(r9d, &r8d);
+    }
+
     // ---- one native instruction ----
     void emitNative(const Insn& in) {
         const uint16_t op = in.op;
@@ -381,52 +387,43 @@ struct DspJit {
         if (hi >= 3) {
             const uint32_t d = (op >> 8) & 1u;
             extPre(hi == 3 ? (op & 0x7Fu) : (op & 0xFFu));
-            auto logic = [&](int v) { // v: new 16-bit middle word of acc d
-                strh(v, R(ACM0 + d));
-                if (!live) return;
-                e.mov(6, v);
-                loadAcc(1, d); e.sxtw(2, 1); e.cmpx(2, 1); e.cset(11, a64::NE);
-                flags16(6, 11);
+            auto operand = [&](uint32_t sel) { // rcx = second operand of the add/sub/move rows
+                if (sel < 4) { movsx(rcx, W(AXL0 + sel)); shl(rcx, 16); }
+                else if (sel < 6) loadAx(rcx, sel - 4);
+                else if (sel == 6) loadAcc(rcx, 1 - d);
+                else loadProd(rcx);
             };
-            auto operand = [&](uint32_t sel) { // x1 = second operand of the add/sub/move rows
-                if (sel < 4) { ldrshx(1, R(AXL0 + sel)); lslx(1, 1, 16); }
-                else if (sel < 6) loadAx(1, sel - 4);
-                else if (sel == 6) loadAcc(1, 1 - d);
-                else loadProd(1);
-            };
-            auto mulRow = [&](uint32_t r, uint32_t low) { // x6 = new product; finish the ..MVZ/..AC/..MV forms
+            auto mulRow = [&](uint32_t r, uint32_t low) { // r9 = new product; finish the ..MVZ/..AC/..MV forms
                 switch (low >> 1) {
-                case 1: prodRound(2); storeProd(6); setAccFlags(r, 2, live); break;
-                case 2: loadAcc(2, r); loadProd(3); e.addx(2, 2, 3); storeProd(6); setAccFlags(r, 2, live); break;
-                case 3: loadProd(2); storeProd(6); setAccFlags(r, 2, live); break;
-                default: storeProd(6); break;
+                case 1: prodRound(rdx); storeProd(r9); setAccFlags(r, rdx, live); break;
+                case 2: loadAcc(rdx, r); loadProd(rsi); add(rdx, rsi); storeProd(r9); setAccFlags(r, rdx, live); break;
+                case 3: loadProd(rdx); storeProd(r9); setAccFlags(r, rdx, live); break;
+                default: storeProd(r9); break;
                 }
             };
             auto mulSel = [&](uint32_t s, uint32_t t) {
                 const uint32_t a = s ? AXH0 : AXL0, b = t ? AXH1 : AXL1;
-                if (!s && !t) emitMul(6, a, b, 1);
-                else if (!s && t) emitMul(6, a, b, 2);
-                else if (s && !t) emitMul(6, b, a, 2);
-                else emitMul(6, a, b, 0);
+                if (!s && !t) emitMul(r9, a, b, 1);
+                else if (!s && t) emitMul(r9, a, b, 2);
+                else if (s && !t) emitMul(r9, b, a, 2);
+                else emitMul(r9, a, b, 0);
             };
             switch (hi) {
             case 0x3:
+                movzx(eax, W(ACM0 + d));
                 if (!(op & 0x80u)) {
                     const uint32_t s = (op >> 9) & 1u;
-                    ldrh(0, R(ACM0 + d));
                     switch ((op >> 10) & 3u) {
-                    case 0: ldrh(1, R(AXH0 + s)); e.eor(0, 0, 1); break;
-                    case 1: ldrh(1, R(AXH0 + s)); e.and_(0, 0, 1); break;
-                    case 2: ldrh(1, R(AXH0 + s)); e.orr(0, 0, 1); break;
-                    default: ldrh(1, R(ACM0 + (1 - d))); if (op & 0x200u) e.orr(0, 0, 1); else e.and_(0, 0, 1); break;
+                    case 0: movzx(ecx, W(AXH0 + s)); xor_(eax, ecx); break;
+                    case 1: movzx(ecx, W(AXH0 + s)); and_(eax, ecx); break;
+                    case 2: movzx(ecx, W(AXH0 + s)); or_(eax, ecx); break;
+                    default: movzx(ecx, W(ACM0 + (1 - d))); if (op & 0x200u) or_(eax, ecx); else and_(eax, ecx); break;
                     }
-                    logic(0);
                 } else {
-                    ldrh(0, R(ACM0 + d));
-                    if (((op >> 9) & 7u) == 0) { ldrh(1, R(ACM0 + (1 - d))); e.eor(0, 0, 1); }
-                    else { e.mvn(0, 0); e.andImm(0, 0, 0xFFFFu); }
-                    logic(0);
+                    if (((op >> 9) & 7u) == 0) { movzx(ecx, W(ACM0 + (1 - d))); xor_(eax, ecx); }
+                    else { not_(eax); and_(eax, 0xFFFF); }
                 }
+                logicResult(d, live);
                 break;
             case 0x4: case 0x5:
                 operand((op >> 9) & 7u);
@@ -434,32 +431,30 @@ struct DspJit {
                 break;
             case 0x6:
                 operand((op >> 9) & 7u);
-                setAccFlags(d, 1, live);
+                setAccFlags(d, rcx, live);
                 break;
             case 0x7:
                 switch ((op >> 9) & 7u) {
-                case 0: case 1: ldrh(1, R(AXL0 + ((op >> 9) & 1u))); addSub(d, false, true, live); break;
-                case 2: e.movz(1, 1, 1); addSub(d, false, true, live); break;
-                case 3: e.movz(1, 1); addSub(d, false, true, live); break;
-                case 4: e.movz(1, 1, 1); addSub(d, true, true, live); break;
-                case 5: e.movz(1, 1); addSub(d, true, true, live); break;
-                case 6: loadAcc(1, d); negx(1, 1); setAccFlags(d, 1, live); break;
-                default: loadProd(1); negx(1, 1); setAccFlags(d, 1, live); break;
+                case 0: case 1: movzx(ecx, W(AXL0 + ((op >> 9) & 1u))); addSub(d, false, true, live); break;
+                case 2: mov(ecx, 0x10000); addSub(d, false, true, live); break;
+                case 3: mov(ecx, 1); addSub(d, false, true, live); break;
+                case 4: mov(ecx, 0x10000); addSub(d, true, true, live); break;
+                case 5: mov(ecx, 1); addSub(d, true, true, live); break;
+                case 6: loadAcc(rcx, d); neg(rcx); setAccFlags(d, rcx, live); break;
+                default: loadProd(rcx); neg(rcx); setAccFlags(d, rcx, live); break;
                 }
                 break;
             case 0x8: {
-                const uint32_t sub = (op >> 8) & 15u;
-                switch (sub) {
-                case 0x1: case 0x9: e.movz(1, 0); setAccFlags((op >> 11) & 1u, 1, live); break;
-                case 0x2: loadAcc(1, 1); addSub(0, true, false, live); break;
-                case 0x4: e.movz(1, 0); storeProd(1); break;
-                case 0x5: if (live) { loadProd(1); flags64(1); } break;
-                case 0x6: case 0x7: if (live) { ldrh(6, R(AXH0 + (sub & 1u))); flags16(6); } break;
+                const uint32_t sub_ = (op >> 8) & 15u;
+                switch (sub_) {
+                case 0x1: case 0x9: xor_(ecx, ecx); setAccFlags((op >> 11) & 1u, rcx, live); break;
+                case 0x2: loadAcc(rcx, 1); addSub(0, true, false, live); break;
+                case 0x4: xor_(ecx, ecx); storeProd(rcx); break;
+                case 0x5: if (live) { loadProd(rcx); flags64(rcx); } break;
+                case 0x6: case 0x7: if (live) { movzx(r9d, W(AXH0 + (sub_ & 1u))); flags16(r9d); } break;
                 case 0xA: case 0xB: case 0xC: case 0xD: case 0xE: case 0xF: {
-                    const uint32_t bit = (sub <= 0xB) ? 0x2000u : (sub <= 0xD) ? 0x8000u : 0x4000u;
-                    ldrh(0, R(SR)); e.movz(1, bit);
-                    if (sub & 1u) e.orr(0, 0, 1); else e.bic(0, 0, 1);
-                    strh(0, R(SR));
+                    const uint32_t bit = (sub_ <= 0xB) ? 0x2000u : (sub_ <= 0xD) ? 0x8000u : 0x4000u;
+                    if (sub_ & 1u) or_(W(SR), int(bit)); else and_(W(SR), int(~bit & 0xFFFFu));
                     break;
                 }
                 default: break;
@@ -469,45 +464,45 @@ struct DspJit {
             case 0x9: case 0xA: case 0xB: case 0xC: case 0xD: {
                 const uint32_t low = (op >> 8) & 7u, sbit = (op >> 11) & 1u;
                 if (low == 1) {
-                    if (hi == 0x9) { loadAcc(1, sbit); asrx(1, 1, 16); setAccFlags(sbit, 1, live); }
-                    else if (hi == 0xA) { loadAcc(1, sbit); cmpx0(1); negx(2, 1); cselx(1, 2, 1, a64::LT); setAccFlags(sbit, 1, live); }
-                    else if (hi == 0xB) { if (live) { loadAcc(1, sbit); flags64(1); } }
-                    else { ldrshx(1, R(AXH0 + ((op >> 12) & 1u))); lslx(1, 1, 16); addSub(sbit, true, false, live); }
+                    if (hi == 0x9) { loadAcc(rcx, sbit); sar(rcx, 16); setAccFlags(sbit, rcx, live); }
+                    else if (hi == 0xA) { loadAcc(rcx, sbit); mov(rdx, rcx); neg(rdx); test(rcx, rcx); cmovl(rcx, rdx); setAccFlags(sbit, rcx, live); }
+                    else if (hi == 0xB) { if (live) { loadAcc(rcx, sbit); flags64(rcx); } }
+                    else { movsx(rcx, W(AXH0 + ((op >> 12) & 1u))); shl(rcx, 16); addSub(sbit, true, false, live); }
                     break;
                 }
-                if (hi == 0x9) emitMul(6, AXL0 + sbit, AXH0 + sbit, 0);
+                if (hi == 0x9) emitMul(r9, AXL0 + sbit, AXH0 + sbit, 0);
                 else if (hi == 0xA || hi == 0xB) mulSel((op >> 12) & 1u, (op >> 11) & 1u);
-                else emitMul(6, ACM0 + ((op >> 12) & 1u), AXH0 + ((op >> 11) & 1u), 0);
+                else emitMul(r9, ACM0 + ((op >> 12) & 1u), AXH0 + ((op >> 11) & 1u), 0);
                 mulRow(d, low);
                 break;
             }
             case 0xE: {
                 const uint32_t s = (op >> 9) & 1u, t = (op >> 8) & 1u;
-                if (op & 0x0800u) emitMul(6, ACM0 + s, AXH0 + t, 0);
-                else emitMul(6, s ? AXH0 : AXL0, t ? AXH1 : AXL1, 0);
-                loadProd(2);
-                if (op & 0x0400u) subx(2, 2, 6); else e.addx(2, 2, 6);
-                storeProd(2);
+                if (op & 0x0800u) emitMul(r9, ACM0 + s, AXH0 + t, 0);
+                else emitMul(r9, s ? AXH0 : AXL0, t ? AXH1 : AXL1, 0);
+                loadProd(rdx);
+                if (op & 0x0400u) sub(rdx, r9); else add(rdx, r9);
+                storeProd(rdx);
                 break;
             }
             default:
                 switch ((op >> 9) & 7u) {
-                case 0: loadAcc(1, d); lslx(1, 1, 16); setAccFlags(d, 1, live); break;
+                case 0: loadAcc(rcx, d); shl(rcx, 16); setAccFlags(d, rcx, live); break;
                 case 1: case 3:
-                    emitMul(6, AXL0 + d, AXH0 + d, 0); loadProd(2);
-                    if (((op >> 9) & 7u) == 3) subx(2, 2, 6); else e.addx(2, 2, 6);
-                    storeProd(2);
+                    emitMul(r9, AXL0 + d, AXH0 + d, 0); loadProd(rdx);
+                    if (((op >> 9) & 7u) == 3) sub(rdx, r9); else add(rdx, r9);
+                    storeProd(rdx);
                     break;
-                case 2: loadAcc(1, d); ubfxx(1, 1, 16, 24); setAccFlags(d, 1, live); break;
+                case 2: loadAcc(rcx, d); shr(rcx, 16); and_(ecx, 0xFFFFFF); setAccFlags(d, rcx, live); break;
                 case 4: case 5: {
-                    prodRound(0);
-                    loadAx(1, (op >> 9) & 1u); lsrx(1, 1, 16); lslx(1, 1, 16);
-                    e.addx(2, 0, 1); storeAcc(d, 2);
-                    if (live) { sext40(2, 2); e.cmpx(0, 2); e.cset(3, a64::HI); flags64(2, 3); }
+                    prodRound(rax);
+                    loadAx(rcx, (op >> 9) & 1u); and_(rcx, -65536);
+                    mov(rdx, rax); add(rdx, rcx); storeAcc(d, rdx);
+                    if (live) { sext40(rdx); cmp(rax, rdx); seta(sil); movzx(esi, sil); flags64(rdx, &esi); }
                     break;
                 }
-                case 6: loadAcc(1, d); roundTo16(1); setAccFlags(d, 1, live); break;
-                default: prodRound(1); setAccFlags(d, 1, live); break;
+                case 6: loadAcc(rcx, d); roundTo16(rcx); setAccFlags(d, rcx, live); break;
+                default: prodRound(rcx); setAccFlags(d, rcx, live); break;
                 }
                 break;
             }
@@ -516,58 +511,53 @@ struct DspJit {
         }
         if (hi == 2) { // LRS / SRS
             const uint32_t reg = AXL0 + ((op >> 8) & 7u);
-            if (op & 0x0800u) {
-                readRegSat(reg); e.mov(2, 0);
-                ldrh(1, R(CR)); e.lsl(1, 1, 8); e.movz(16, op & 0xFFu); e.orr(1, 1, 16); e.andImm(1, 1, 0xFFFFu);
-                dwrite();
-            } else {
-                ldrh(1, R(CR)); e.lsl(1, 1, 8); e.movz(16, op & 0xFFu); e.orr(1, 1, 16); e.andImm(1, 1, 0xFFFFu);
-                dread();
-                writeReg(reg, 0);
-            }
+            auto address = [&] { movzx(ecx, W(CR)); shl(ecx, 8); or_(ecx, int(op & 0xFFu)); and_(ecx, 0xFFFF); };
+            if (op & 0x0800u) { readRegSat(reg); mov(edx, eax); address(); dwrite(); }
+            else { address(); dread(); writeReg(reg, eax); }
             return;
         }
         if (hi == 1) {
-            const uint32_t sub = (op >> 8) & 15u;
-            switch (sub) {
-            case 0x2: case 0x3:
-                ldrh(0, R(SR)); e.movz(1, 1u << (6u + (op & 7u)));
-                if (sub == 3) e.orr(0, 0, 1); else e.bic(0, 0, 1);
-                strh(0, R(SR));
+            const uint32_t sub_ = (op >> 8) & 15u;
+            switch (sub_) {
+            case 0x2: case 0x3: {
+                const uint32_t bit = 1u << (6u + (op & 7u));
+                if (sub_ == 3) or_(W(SR), int(bit)); else and_(W(SR), int(~bit & 0xFFFFu));
                 break;
+            }
             case 0x4: case 0x5: {
                 const uint32_t r = (op >> 8) & 1u, kind = (op >> 6) & 3u, imm = op & 0x3Fu;
-                loadAcc(1, r);
-                if (kind == 0 || kind == 2) lslx(1, 1, imm);
+                loadAcc(rcx, r);
+                if (kind == 0 || kind == 2) { if (imm) shl(rcx, int(imm)); }
                 else {
                     const uint32_t sh = imm ? 0x40u - imm : 0u;
-                    if (kind == 1) { ubfxx(1, 1, 0, 40); lsrx(1, 1, sh); } else asrx(1, 1, sh);
+                    if (kind == 1) { shl(rcx, 24); shr(rcx, 24); if (sh) shr(rcx, int(sh)); }
+                    else if (sh) sar(rcx, int(sh));
                 }
-                setAccFlags(r, 1, live);
+                setAccFlags(r, rcx, live);
                 break;
             }
             case 0x6: // SI
-                e.movz(1, uint16_t(int16_t(int8_t(op & 0xFFu)))); e.movz(2, in.imm);
+                mov(ecx, uint32_t(uint16_t(int16_t(int8_t(op & 0xFFu))))); mov(edx, uint32_t(in.imm));
                 dwrite();
                 break;
             case 0x8: case 0x9: { // LRR family
                 const uint32_t s = (op >> 5) & 3u, dreg = op & 31u, mode = (op >> 7) & 3u;
-                ldrh(1, R(s)); dread();
-                writeReg(dreg, 0);
+                movzx(ecx, W(s)); dread();
+                writeReg(dreg, eax);
                 arMode(s, mode);
                 break;
             }
             case 0xA: case 0xB: { // SRR family
                 const uint32_t dreg = (op >> 5) & 3u, s = op & 31u, mode = (op >> 7) & 3u;
-                readRegSat(s); e.mov(2, 0);
-                ldrh(1, R(dreg)); dwrite();
+                readRegSat(s); mov(edx, eax);
+                movzx(ecx, W(dreg)); dwrite();
                 arMode(dreg, mode);
                 break;
             }
             default: { // MRR
                 const uint32_t dreg = (op >> 5) & 31u, s = op & 31u;
                 readRegSat(s);
-                writeReg(dreg, 0);
+                writeReg(dreg, eax);
                 break;
             }
             }
@@ -575,9 +565,9 @@ struct DspJit {
         }
         if (op < 0x0200u) {
             const uint32_t reg = op & 31u;
-            if ((op & 0xFFE0u) == 0x0080u) { e.movz(0, in.imm); writeReg(reg, 0); }
-            else if ((op & 0xFFE0u) == 0x00C0u) { e.movz(1, in.imm); dread(); writeReg(reg, 0); }
-            else if ((op & 0xFFE0u) == 0x00E0u) { readRegSat(reg); e.mov(2, 0); e.movz(1, in.imm); dwrite(); }
+            if ((op & 0xFFE0u) == 0x0080u) { mov(eax, uint32_t(in.imm)); writeReg(reg, eax); }
+            else if ((op & 0xFFE0u) == 0x00C0u) { mov(ecx, uint32_t(in.imm)); dread(); writeReg(reg, eax); }
+            else if ((op & 0xFFE0u) == 0x00E0u) { readRegSat(reg); mov(edx, eax); mov(ecx, uint32_t(in.imm)); dwrite(); }
             else if ((op & 0xFFFCu) == 0x0004u) decAr(op & 3u);
             else if ((op & 0xFFFCu) == 0x0008u) incAr(op & 3u);
             else if ((op & 0xFFFCu) == 0x000Cu) subAr(op & 3u, IX0 + (op & 3u));
@@ -585,74 +575,67 @@ struct DspJit {
             return; // everything else in this range does nothing
         }
         if (op < 0x0400u) {
-            const uint32_t r = (op >> 8) & 1u, sub = (op >> 4) & 15u;
-            auto logicImm = [&]() { // w0 = new middle word of acc r
-                strh(0, R(ACM0 + r));
-                if (!live) return;
-                e.mov(6, 0);
-                loadAcc(1, r); e.sxtw(2, 1); e.cmpx(2, 1); e.cset(11, a64::NE);
-                flags16(6, 11);
+            const uint32_t r = (op >> 8) & 1u, sub_ = (op >> 4) & 15u;
+            auto setLzIfZero = [&] { // after a compare: SR bit 6 = ZF
+                setz(r11b); movzx(r11d, r11b); shl(r11d, 6);
+                movzx(eax, W(SR)); and_(eax, 0xFFBF); or_(eax, r11d); mov(W(SR), ax);
             };
-            auto setLz = [&](a64::Cond whenSet) { // after a compare
-                ldrh(0, R(SR)); e.orrImm(1, 0, 0x40u); e.andImm(0, 0, 0xFFBFu);
-                e.csel(0, 1, 0, whenSet); strh(0, R(SR));
-            };
-            switch (sub) {
-            case 0x0: e.movi64(1, uint64_t(int64_t(int16_t(in.imm)) << 16)); addSub(r, false, true, live); break;
-            case 0x2: ldrh(0, R(ACM0 + r)); e.movz(1, in.imm); e.eor(0, 0, 1); logicImm(); break;
-            case 0x4: ldrh(0, R(ACM0 + r)); e.movz(1, in.imm); e.and_(0, 0, 1); logicImm(); break;
-            case 0x6: ldrh(0, R(ACM0 + r)); e.movz(1, in.imm); e.orr(0, 0, 1); logicImm(); break;
-            case 0x8: e.movi64(1, uint64_t(int64_t(int16_t(in.imm)) << 16)); addSub(r, true, false, live); break;
-            case 0xA: ldrh(2, R(ACM0 + r)); e.movz(3, in.imm); e.and_(2, 2, 3); e.cmpi(2, 0); setLz(a64::EQ); break;
-            default:  ldrh(2, R(ACM0 + r)); e.movz(3, in.imm); e.and_(2, 2, 3); e.cmp(2, 3); setLz(a64::EQ); break; // ANDCF
+            const int64_t immHi = int64_t(int16_t(in.imm)) << 16;
+            switch (sub_) {
+            case 0x0: mov(rcx, immHi); addSub(r, false, true, live); break;
+            case 0x2: movzx(eax, W(ACM0 + r)); xor_(eax, int(in.imm)); logicResult(r, live); break;
+            case 0x4: movzx(eax, W(ACM0 + r)); and_(eax, int(in.imm)); logicResult(r, live); break;
+            case 0x6: movzx(eax, W(ACM0 + r)); or_(eax, int(in.imm)); logicResult(r, live); break;
+            case 0x8: mov(rcx, immHi); addSub(r, true, false, live); break;
+            case 0xA: movzx(edx, W(ACM0 + r)); and_(edx, int(in.imm)); test(edx, edx); setLzIfZero(); break;
+            default:  movzx(edx, W(ACM0 + r)); and_(edx, int(in.imm)); cmp(edx, int(in.imm)); setLzIfZero(); break; // ANDCF
             }
             return;
         }
         if (op < 0x0800u) { // ADDIS / CMPIS
             const uint32_t r = (op >> 8) & 1u;
-            e.movi64(1, uint64_t(int64_t(int8_t(op & 0xFFu)) << 16));
+            mov(rcx, int64_t(int8_t(op & 0xFFu)) << 16);
             if (op < 0x0600u) addSub(r, false, true, live); else addSub(r, true, false, live);
             return;
         }
         // LRIS
-        e.movz(0, uint16_t(int16_t(int8_t(op & 0xFFu))));
-        writeReg(AXL0 + ((op >> 8) & 7u), 0);
+        mov(eax, uint32_t(uint16_t(int16_t(int8_t(op & 0xFFu)))));
+        writeReg(AXL0 + ((op >> 8) & 7u), eax);
     }
 
     // ---- block exits ----
-    void exitTo(uint32_t count) { if (count) e.subix(22, 22, count); e.bto(exitStub); }
-    void exitConst(uint16_t pc, uint32_t count) { e.movz(0, pc); strh(0, offPc, 19); exitTo(count); }
+    void exitTo(uint32_t count) { if (count) sub(r14, int(count)); jmp(exitStub, T_NEAR); }
+    void exitConst(uint16_t pc, uint32_t count) { mov(word[rbx + offPc], pc); exitTo(count); }
     // The loop stack is checked after the instruction whose last word is at `last`.
-    void loopCheck(uint16_t last, uint16_t next, uint16_t head, uint32_t* headCode, uint32_t count, bool backEdge) {
+    void loopCheck(uint16_t last, uint16_t next, uint16_t head, Label& headCode, uint32_t count, bool backEdge) {
         if (last == 0) { exitConst(next, count); return; }
-        e.ldrb(0, 19, offSp + 2); e.addix(1, 19, offStack + 2u * 64u); ldrhIdx(2, 1, 0);
-        e.movz(3, last); e.cmp(2, 3);
-        uint32_t* noLoop1 = bcc(a64::NE);
-        e.ldrb(4, 19, offSp + 3); e.addix(5, 19, offStack + 3u * 64u); ldrhIdx(6, 5, 4);
-        uint32_t* noLoop2 = cbz(6);
-        e.subi(6, 6, 1); strhIdx(6, 5, 4);
-        uint32_t* loopDone = cbz(6);
-        e.ldrb(7, 19, offSp + 0); e.addix(8, 19, offStack); ldrhIdx(9, 8, 7);
-        strh(9, offPc, 19);
+        Label noLoop, loopDone;
+        movzx(eax, byte[rbx + offSp + 2]); movzx(edx, word[rbx + rax * 2 + offStack + 2 * 64]);
+        cmp(edx, int(last)); jne(noLoop, T_NEAR);
+        movzx(edi, byte[rbx + offSp + 3]); movzx(r9d, word[rbx + rdi * 2 + offStack + 3 * 64]);
+        test(r9d, r9d); jz(noLoop, T_NEAR);
+        sub(r9d, 1); mov(word[rbx + rdi * 2 + offStack + 3 * 64], r9w);
+        test(r9d, r9d); jz(loopDone, T_NEAR);
+        movzx(r10d, byte[rbx + offSp + 0]); movzx(r11d, word[rbx + r10 * 2 + offStack]);
+        mov(word[rbx + offPc], r11w);
         if (backEdge) {
-            e.movz(3, head); e.cmp(9, 3);
-            uint32_t* other = bcc(a64::NE);
-            subsix(22, 22, count);
-            e.bcond(a64::GT, headCode - e.p);
-            e.bto(exitStub);
-            here19(other);
+            Label other;
+            cmp(r11d, int(head)); jne(other);
+            sub(r14, int(count));
+            jg(headCode, T_NEAR);
+            jmp(exitStub, T_NEAR);
+            L(other);
         }
         exitTo(count);
-        here19(loopDone);
-        for (uint32_t k : { 0u, 2u, 3u }) { e.ldrb(0, 19, offSp + k); e.subi(0, 0, 1); e.andImm(0, 0, 31u); e.strb(0, 19, offSp + k); }
-        here19(noLoop1);
-        here19(noLoop2);
+        L(loopDone);
+        for (int k : { 0, 2, 3 }) { mov(al, byte[rbx + offSp + k]); sub(al, 1); and_(al, 31); mov(byte[rbx + offSp + k], al); }
+        L(noLoop);
         exitConst(next, count);
     }
 
     // ---- compile ----
-    uint32_t* Compile(uint16_t start) {
-        if (size_t(limit - cur) < 16384) return nullptr; // caller flushes
+    const uint8_t* Compile(uint16_t start) {
+        if (kCodeSize - getSize() < 16384) return nullptr; // caller flushes
         std::vector<Insn> ins;
         uint16_t pc = start;
         bool endsControl = false, endsLoop = false;
@@ -675,21 +658,19 @@ struct DspJit {
             }
             ins[i].flagsLive = liveFlags;
         }
-        pthread_jit_write_protect_np(0);
-        e.p = cur;
-        uint32_t* head = e.p;
+        align(16);
+        const uint8_t* head = getCurr();
+        Label headCode;
+        L(headCode);
         const uint32_t count = uint32_t(ins.size());
         for (const Insn& in : ins) {
             if (in.kind == kNative) emitNative(in);
-            else { e.movx(0, 19); e.movz(1, in.pc); call(reinterpret_cast<const void*>(&H_Interp)); }
+            else callConst(reinterpret_cast<const void*>(&H_Interp), in.pc);
         }
         const Insn& lastIn = ins.back();
         if (endsControl || lastIn.kind != kNative) exitTo(count); // the interpreter set pc and did the loop check
-        else if (endsLoop) loopCheck(uint16_t(pc - 1), pc, start, head, count, !verify);
+        else if (endsLoop) loopCheck(uint16_t(pc - 1), pc, start, headCode, count, !verify);
         else exitConst(pc, count);
-        pthread_jit_write_protect_np(1);
-        sys_icache_invalidate(cur, size_t(reinterpret_cast<uint8_t*>(e.p) - reinterpret_cast<uint8_t*>(cur)));
-        cur = e.p;
         table[start] = head;
         blockLen[start] = uint8_t(count);
         verifyLeft[start] = 200;
@@ -700,7 +681,7 @@ struct DspJit {
     void Flush() {
         std::fill(table.begin(), table.end(), nullptr);
         std::fill(loopEnd.begin(), loopEnd.end(), 0);
-        cur = exitStub + 16;
+        setSize(codeStart);
         // Loop ends are pushed by BLOOP/BLOOPI (their operand) and LOOP/LOOPI (the next instruction). Every
         // word is treated as a possible instruction: a wrong guess only costs an extra check.
         const uint32_t n = uint32_t(c.iram_.size());
@@ -711,39 +692,26 @@ struct DspJit {
         }
     }
 
-    bool Init() {
-        if (debug::Value("jit.off") || debug::Value("jit.dsp.off")) return false;
-        verify = debug::Value("jit.dsp.verify") != nullptr;
-        stats = debug::Value("jit.stats") != nullptr;
-        const uint8_t* self = reinterpret_cast<const uint8_t*>(&c);
-        offPc = uint32_t(reinterpret_cast<const uint8_t*>(&c.pc_) - self);
-        offSp = uint32_t(reinterpret_cast<const uint8_t*>(&c.sp_[0]) - self);
-        offStack = uint32_t(reinterpret_cast<const uint8_t*>(&c.stack_[0][0]) - self);
-        if (offPc > 8000u || (offPc & 1u) || offSp + 4u > 4000u || offStack + 256u > 4000u) return false;
-        void* mem = mmap(nullptr, kCodeSize, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
-        if (mem == MAP_FAILED) return false;
-        base = static_cast<uint32_t*>(mem);
-        limit = base + kCodeSize / 4u;
-        pthread_jit_write_protect_np(0);
-        e.p = base;
-        // enter(core, r, dram, budget, code)
-        e.stp_pre(29, 30, a64::SP, -64); e.stp(19, 20, a64::SP, 16); e.stp(21, 22, a64::SP, 32); e.stp(23, 24, a64::SP, 48);
-        e.movx(19, 0); e.movx(20, 1); e.movx(21, 2); e.movx(22, 3); e.br(4);
-        exitStub = e.p;
-        e.movx(0, 22);
-        e.ldp(23, 24, a64::SP, 48); e.ldp(21, 22, a64::SP, 32); e.ldp(19, 20, a64::SP, 16); e.ldp_post(29, 30, a64::SP, 64);
-        e.ret();
-        pthread_jit_write_protect_np(1);
-        sys_icache_invalidate(base, 256);
-        enter = reinterpret_cast<int64_t (*)(DspCore*, uint16_t*, uint16_t*, int64_t, uint32_t*)>(base);
-        Flush();
-        ok = true;
-        std::printf("[JIT] audio DSP arm64 recompiler ready%s\n", verify ? " (verifying every block against the interpreter)" : "");
-        return true;
+    void EmitTrampolines() {
+        // int64_t enter(DspCore*, uint16_t* dram, int64_t budget, const void* code)
+        enter = getCurr<int64_t (*)(DspCore*, uint16_t*, int64_t, const void*)>();
+        push(rbx); push(rbp); push(r12); push(r13); push(r14); push(r15); push(rsi); push(rdi);
+        sub(rsp, 40); // 16-byte aligned at calls, with the 32 bytes Windows' convention reserves
+        mov(rbx, A0); mov(r13, A1); mov(r14, A2);
+        lea(r12, ptr[rbx + offR]);
+        jmp(A3);
+        align(16);
+        exitStub = getCurr();
+        mov(rax, r14);
+        add(rsp, 40);
+        pop(rdi); pop(rsi); pop(r15); pop(r14); pop(r13); pop(r12); pop(rbp); pop(rbx);
+        ret();
+        align(64);
+        codeStart = getSize();
     }
 
     // Runs the block in the interpreter and in compiled code from the same state and compares.
-    void VerifyRun(uint16_t pc, uint32_t* fn) {
+    void VerifyRun(uint16_t pc, const uint8_t* fn) {
         struct Snap { uint16_t r[32]; uint16_t pc; uint16_t stack[4][32]; uint8_t sp[4]; std::vector<uint16_t> dram; };
         auto take = [&](Snap& s) { std::memcpy(s.r, c.r_, sizeof s.r); s.pc = c.pc_; std::memcpy(s.stack, c.stack_, sizeof s.stack); std::memcpy(s.sp, c.sp_, sizeof s.sp); s.dram = c.dram_; };
         auto put = [&](const Snap& s) { std::memcpy(c.r_, s.r, sizeof s.r); c.pc_ = s.pc; std::memcpy(c.stack_, s.stack, sizeof s.stack); std::memcpy(c.sp_, s.sp, sizeof s.sp); c.dram_ = s.dram; };
@@ -755,7 +723,7 @@ struct DspJit {
         if (c.hwTouched_ || !c.running_) return; // hardware side effects cannot be replayed; keep this result
         take(interp);
         put(before);
-        enter(&c, c.r_, c.dram_.data(), 1 << 20, fn);
+        enter(&c, c.dram_.data(), 1 << 20, fn);
         verifyLeft[pc]--;
         const bool same = !std::memcmp(c.r_, interp.r, sizeof interp.r) && c.pc_ == interp.pc && !std::memcmp(c.stack_, interp.stack, sizeof interp.stack) &&
                           !std::memcmp(c.sp_, interp.sp, sizeof interp.sp) && c.dram_ == interp.dram;
@@ -789,13 +757,13 @@ struct DspJit {
             if (c.idle_.load(std::memory_order_relaxed)) break;
             if (c.jitFlush_) { c.jitFlush_ = false; Flush(); }
             const uint16_t pc = c.pc_;
-            uint32_t* fn = table[pc];
+            const uint8_t* fn = table[pc];
             if (!fn) {
                 fn = Compile(pc);
                 if (!fn) { Flush(); fn = Compile(pc); }
             }
             if (verify && verifyLeft[pc]) { VerifyRun(pc, fn); budget -= blockLen[pc]; }
-            else budget = enter(&c, c.r_, c.dram_.data(), budget, fn);
+            else budget = enter(&c, c.dram_.data(), budget, fn);
         }
         if (stats) { ran += uint64_t(start - budget); if (ran > 300000000ull) { ran = 0; PrintStats(); } }
         return uint32_t(start - budget);
@@ -817,10 +785,39 @@ struct DspJit {
 };
 
 bool DspCore::JitInit() {
-    jit_ = new DspJit(*this);
-    if (!jit_->Init()) { delete jit_; jit_ = nullptr; return false; }
+    if (debug::Value("jit.off") || debug::Value("jit.dsp.off")) return false;
+    void* mem = AllocCode();
+    if (!mem) return false;
+    try {
+        jit_ = new DspJit(*this, mem);
+        DspJit& j = *jit_;
+        j.verify = debug::Value("jit.dsp.verify") != nullptr;
+        j.stats = debug::Value("jit.stats") != nullptr;
+        const uint8_t* self = reinterpret_cast<const uint8_t*>(this);
+        j.offPc = int32_t(reinterpret_cast<const uint8_t*>(&pc_) - self);
+        j.offSp = int32_t(reinterpret_cast<const uint8_t*>(&sp_[0]) - self);
+        j.offStack = int32_t(reinterpret_cast<const uint8_t*>(&stack_[0][0]) - self);
+        j.offR = int32_t(reinterpret_cast<const uint8_t*>(&r_[0]) - self);
+        j.EmitTrampolines();
+        j.Flush();
+    } catch (const std::exception& e) {
+        std::printf("[JIT] audio DSP recompiler failed to start (%s); the DSP runs in its interpreter\n", e.what());
+        delete jit_; jit_ = nullptr;
+        return false;
+    }
+    std::printf("[JIT] audio DSP x86-64 recompiler ready%s\n", jit_->verify ? " (verifying every block against the interpreter)" : "");
     return true;
 }
-uint32_t DspCore::JitRun(int64_t budget) { return jit_->Run(budget); }
+uint32_t DspCore::JitRun(int64_t budget) {
+    try {
+        return jit_->Run(budget);
+    } catch (const std::exception& e) {
+        // An emitter error is a bug in this file; say so and go on in the interpreter rather than lose the sound.
+        std::printf("[JIT] audio DSP recompiler: %s; the DSP continues in its interpreter\n", e.what());
+        std::fflush(stdout);
+        jit_ = nullptr;
+        return 0;
+    }
+}
 
 } // namespace console

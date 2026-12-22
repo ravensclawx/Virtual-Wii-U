@@ -1,4 +1,5 @@
 #include "cpu/powerpc/cpu.h"
+#include "cpu/powerpc/jit.h"
 #include "console/memory.h"
 #include "console/latte/latte.h"
 #include <cstdio>
@@ -249,6 +250,7 @@ bool EspressoCore::Write8(uint32_t ea, uint8_t val) {
         uint32_t off = ea & 0xFFFu;
         bus_.InvalidatePpcReservations(dwritePaBase | off);
         dwriteHostPtr[off] = val;
+        if (!bus_.CompatWindow()) jit::NotifyCodeWrite(dwriteHostPtr + (off & ~31u));
         return true;
     }
     if (pg == wgTag) { bus_.HW().WriteGather(wgCore, 1, val); return true; }
@@ -260,6 +262,7 @@ bool EspressoCore::Write8(uint32_t ea, uint8_t val) {
         dwritePaBase = pa & ~0xFFFu;
         bus_.InvalidatePpcReservations(pa);
         hp[pa & 0xFFFu] = val;
+        if (!bus_.CompatWindow()) jit::NotifyCodeWrite(hp + ((pa & 0xFFFu) & ~31u));
         return true;
     }
     if (pa >= 0x0C2A0000u && pa < 0x0C300000u) { wgTag = pg; wgCore = (pa - 0x0C2A0000u) >> 17; }
@@ -274,6 +277,11 @@ bool EspressoCore::Write16(uint32_t ea, uint16_t val) {
         if (__builtin_expect(pg == dwriteTag && dwriteHostPtr != nullptr, 1)) {
             bus_.InvalidatePpcReservations(dwritePaBase | off);
             storeBe16(dwriteHostPtr + off, val);
+            if (!bus_.CompatWindow()) {
+                const uint8_t* l0 = dwriteHostPtr + (off & ~31u);
+                jit::NotifyCodeWrite(l0);
+                if (((off + 1u) & ~31u) != (off & ~31u)) jit::NotifyCodeWrite(l0 + 32u);
+            }
             return true;
         }
         if (pg == wgTag) { bus_.HW().WriteGather(wgCore, 2, val); return true; }
@@ -285,6 +293,11 @@ bool EspressoCore::Write16(uint32_t ea, uint16_t val) {
             dwritePaBase = pa & ~0xFFFu;
             bus_.InvalidatePpcReservations(pa);
             storeBe16(hp + off, val);
+            if (!bus_.CompatWindow()) {
+                const uint8_t* l0 = hp + (off & ~31u);
+                jit::NotifyCodeWrite(l0);
+                if (((off + 1u) & ~31u) != (off & ~31u)) jit::NotifyCodeWrite(l0 + 32u);
+            }
             return true;
         }
         if (pa >= 0x0C2A0000u && pa < 0x0C300000u) { wgTag = pg; wgCore = (pa - 0x0C2A0000u) >> 17; }
@@ -301,6 +314,11 @@ bool EspressoCore::Write32(uint32_t ea, uint32_t val) {
         if (__builtin_expect(pg == dwriteTag && dwriteHostPtr != nullptr, 1)) {
             bus_.InvalidatePpcReservations(dwritePaBase | off);
             storeBe32(dwriteHostPtr + off, val);
+            if (!bus_.CompatWindow()) {
+                const uint8_t* l0 = dwriteHostPtr + (off & ~31u);
+                jit::NotifyCodeWrite(l0);
+                if (((off + 3u) & ~31u) != (off & ~31u)) jit::NotifyCodeWrite(l0 + 32u);
+            }
             return true;
         }
         if (pg == wgTag) { bus_.HW().WriteGather(wgCore, 4, val); return true; }
@@ -312,6 +330,11 @@ bool EspressoCore::Write32(uint32_t ea, uint32_t val) {
             dwritePaBase = pa & ~0xFFFu;
             bus_.InvalidatePpcReservations(pa);
             storeBe32(hp + off, val);
+            if (!bus_.CompatWindow()) {
+                const uint8_t* l0 = hp + (off & ~31u);
+                jit::NotifyCodeWrite(l0);
+                if (((off + 3u) & ~31u) != (off & ~31u)) jit::NotifyCodeWrite(l0 + 32u);
+            }
             return true;
         }
         if (pa >= 0x0C2A0000u && pa < 0x0C300000u) { wgTag = pg; wgCore = (pa - 0x0C2A0000u) >> 17; }

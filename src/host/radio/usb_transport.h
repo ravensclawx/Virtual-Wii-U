@@ -1,6 +1,6 @@
 #pragma once
-// Native macOS IOKit USB host transport for userspace USB Wi-Fi radio drivers.
-// Talks directly to unclaimed vendor-specific USB adapters (no kext, no SIP disable, no libusb).
+// USB host transport for userspace USB Wi-Fi radio drivers (libusb): talks directly to a vendor-specific
+// USB adapter, with the operating system's own driver detached while it is open.
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -26,7 +26,7 @@ struct UsbDeviceInfo {
 };
 
 struct UsbPipeInfo {
-    uint8_t pipeRef = 0;     // 1-based IOKit pipe index
+    uint8_t pipeRef = 0;     // 1-based pipe index (endpoints in descriptor order)
     uint8_t epAddr = 0;      // USB endpoint address (bit 7 = IN)
     bool isIn = false;
     uint8_t xferType = 0;    // 0=Ctrl, 1=Isoc, 2=Bulk, 3=Intr
@@ -34,7 +34,7 @@ struct UsbPipeInfo {
     uint8_t interval = 0;
 };
 
-// Enumerates all currently attached USB devices visible to IOKit.
+// Enumerates all currently attached USB devices.
 std::vector<UsbDeviceInfo> EnumerateUsbDevices();
 
 class UsbTransport {

@@ -16,7 +16,12 @@ void WriteStateDump(const std::string& dir, console::Bus& bus, console::Starbuck
         std::ofstream f(dir + "/" + name, std::ios::binary);
         f.write(reinterpret_cast<const char*>(p), std::streamsize(n));
     };
-    writeRegion("mem1.bin", bus.GetPhysPtr(console::Bus::MEM1_BASE, console::Bus::MEM1_SIZE), console::Bus::MEM1_SIZE);
+    {
+        std::ofstream mem1(dir + "/mem1.bin", std::ios::binary);
+        constexpr uint32_t bank = 0x00800000u;
+        for (uint32_t at = 0; at < console::Bus::MEM1_SIZE; at += bank)
+            mem1.write(reinterpret_cast<const char*>(bus.GetPhysPtr(at, bank)), bank);
+    }
     writeRegion("mem0.bin", bus.GetPhysPtr(console::Bus::MEM0_BASE, console::Bus::MEM0_SIZE), console::Bus::MEM0_SIZE);
     writeRegion("mem2.bin", bus.GetPhysPtr(console::Bus::MEM2_BASE, console::Bus::MEM2_SIZE), console::Bus::MEM2_SIZE);
     writeRegion("ppcksram.bin", bus.GetPpcKernelSramPtr(0, 2u * 1024u * 1024u), 2u * 1024u * 1024u);

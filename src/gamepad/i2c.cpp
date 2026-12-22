@@ -1,5 +1,5 @@
 // See i2c.h.
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "gamepad/i2c.h"
 #include <cstdio>
 #include <cstdlib>

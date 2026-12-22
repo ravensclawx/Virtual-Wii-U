@@ -4,10 +4,11 @@
 #include "app/frontend.h"
 #include "app/screens.h"
 #include "app/status.h"
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include <cstdio>
 #include "app/window.h"
 #include "console/smc.h"
+#include "console/memory.h"
 #include "gamepad/gamepad.h"
 #include "remote/speaker.h"
 #include "remote/wii_remote.h"
@@ -26,6 +27,13 @@ public:
     ~Machine() override {
         control_.Close();
         if (cfg_.audio) { cfg_.audio->SetPadSource(nullptr); cfg_.audio->SetRemoteSource(nullptr); }
+    }
+
+    void StorageOpenFailed(const char* image) override { fe_.failedImage = image; }
+
+    void MissingBootKey(const char* file) override {
+        fe_.missingBootKey = file;
+        fe_.quit.store(true); // save and stop instead of waiting forever in reset
     }
 
     void EnsureOpened() {
@@ -75,6 +83,7 @@ public:
         if (sound_ && !padAudio_ && gamepad::Running()) { padAudio_ = true; cfg_.audio->SetPadSource(gamepad::Speaker); }
         if (const std::string prefix = fe_.TakeScreenshotRequest(); !prefix.empty()) screens_.Write(board_, prefix);
         // What the Wii Remote's camera can see of the GamePad: its Sensor Bar lights.
+        remote::TheHands().wiiTv.store(board_ && board_->bus.CompatWindow(), std::memory_order_relaxed);
         remote::TheHands().gamePadLights.store(gamepad::SensorBarOn(), std::memory_order_relaxed);
         bool quit = false;
         control_.Poll(tb, quit);
@@ -107,7 +116,8 @@ private:
 
 int RunMachine(const MachineConfig& cfg, Frontend& fe) {
     Machine machine(cfg, fe);
-    return console::Run(cfg, machine);
+    int status = console::Run(cfg, machine);
+    return fe.missingBootKey.empty() ? status : 1;
 }
 
 }

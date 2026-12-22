@@ -1,7 +1,7 @@
 #pragma once
 // A generic USB 1.1 full-speed HID Boot Keyboard on one of the console's external USB ports (OHCI).
 //
-// STAND-IN: no particular keyboard's firmware is run; this answers the standard
+// STAND-IN (PHILOSOPHY.md rule 6): no particular keyboard's firmware is run; this answers the standard
 // USB HID 1.11 boot-keyboard descriptors, class requests (GET/SET_REPORT, GET/SET_IDLE, GET/SET_PROTOCOL),
 // and 8-byte interrupt IN reports ([modifiers, 0, key0..key5]) from host key events. Made-up identity
 // (VID 0x1209, PID 0x0002).

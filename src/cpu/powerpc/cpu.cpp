@@ -1,5 +1,6 @@
-#include "debug/debug.h"
-#include <os/lock.h>
+#include "debug/switches.h"
+#include "host/platform.h"
+#include <algorithm>
 #include <string>
 #include <cstdlib>
 #include "cpu/powerpc/cpu.h"
@@ -12,7 +13,7 @@ namespace espresso {
 
 // Outstanding inter-core interrupt requests, [sender][receiver], and the cores they are delivered to.
 static uint8_t s_iciReq[3][3]; // 0 none, 1 sent and not yet seen by the receiver's handler, 3 being handled
-static os_unfair_lock s_iciLock = OS_UNFAIR_LOCK_INIT; // the cores may be on separate host threads
+static host::UnfairLock s_iciLock; // the cores may be on separate host threads
 
 uint32_t EspressoCore::LoadReserve(uint32_t pa) {
     if (const uint8_t* p = bus_.GetPpcPhysPtr(pa & ~3u, 4)) {
@@ -32,6 +33,10 @@ bool EspressoCore::StoreConditional(uint32_t pa, uint32_t val) {
     if (uint8_t* p = bus_.GetPpcPhysPtr(pa & ~3u, 4)) {
         uint32_t expect = reserveRaw;
         if (!__atomic_compare_exchange_n(reinterpret_cast<uint32_t*>(p), &expect, __builtin_bswap32(val), false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return false;
+        if (!bus_.CompatWindow()) {
+            const uint8_t* line = reinterpret_cast<const uint8_t*>(reinterpret_cast<uintptr_t>(p) & ~uintptr_t(31));
+            jit::NotifyCodeWrite(line);
+        }
     } else {
         bus_.PpcWrite32(pa, val);
     }
@@ -70,7 +75,8 @@ void EspressoCore::Reset(uint32_t startPc) {
     pvr = 0x70010201u; // Espresso retail PVR
     hid0 = hid1 = hid2 = hid4 = hid5 = l2cr = 0;
     wpar = iabr = dabr = ear = scr = car = bcr = wpsar = wpsdr = 0;
-    tb = 0;
+    tb = tbOrigin = 0;
+    tbWritten = false;
     dec = 0xFFFFFFFFu;
     decPending = false;
     iciPending = false;
@@ -149,10 +155,10 @@ void EspressoCore::CheckInterrupts(bool extIrqPending) {
     } else if (iciPending) {
         // Everything sent so far is now the handler's to deal with; anything sent from here on, by any
         // core, raises the interrupt again once the handler has acknowledged.
-        os_unfair_lock_lock(&s_iciLock);
+        s_iciLock.lock();
         iciPending = false;
         if (coreId_ < 3) for (uint32_t m = 0; m < 3; m++) if (s_iciReq[m][coreId_] == 1) s_iciReq[m][coreId_] = 3;
-        os_unfair_lock_unlock(&s_iciLock);
+        s_iciLock.unlock();
         RaiseException(EXC_ICI);
         pc = npc;
         npc = pc + 4;
@@ -211,15 +217,15 @@ uint32_t EspressoCore::ReadSpr(uint32_t spr) {
     case 25:  return sdr1;
     case 26:  return srr0;
     case 27:  return srr1;
-    case 268: return uint32_t(tb & 0xFFFFFFFFu); // TBL (read)
-    case 269: return uint32_t(tb >> 32);         // TBU (read)
+    case 268: return uint32_t(ReadTimeBase() & 0xFFFFFFFFu); // TBL (read)
+    case 269: return uint32_t(ReadTimeBase() >> 32);         // TBU (read)
     case 272: return sprg[0];
     case 273: return sprg[1];
     case 274: return sprg[2];
     case 275: return sprg[3];
     case 282: return ear;
-    case 284: return uint32_t(tb & 0xFFFFFFFFu);
-    case 285: return uint32_t(tb >> 32);
+    case 284: return uint32_t(ReadTimeBase() & 0xFFFFFFFFu);
+    case 285: return uint32_t(ReadTimeBase() >> 32);
     case 287: return pvr;
     // IBAT0..3
     case 528: return ibatU[0]; case 529: return ibatL[0];
@@ -319,8 +325,15 @@ void EspressoCore::WriteSpr(uint32_t spr, uint32_t val) {
     case 274: sprg[2] = val; break;
     case 275: sprg[3] = val; break;
     case 282: ear = val; break;
-    case 284: tb = (tb & 0xFFFFFFFF00000000ull) | val; break; // TBL (write)
-    case 285: tb = (tb & 0x00000000FFFFFFFFull) | (uint64_t(val) << 32); break; // TBU (write)
+    case 284: // TBL
+    case 285: { // TBU
+        const uint64_t next = spr == 284 ? ((tb & 0xFFFFFFFF00000000ull) | val)
+                                         : ((tb & 0xFFFFFFFFull) | (uint64_t(val) << 32));
+        tbOrigin += next - tb; // unsigned wrap also covers backwards adjustments
+        tb = next;
+        tbWritten = true;
+        break;
+    }
     // IBAT0..3
     case 528: ibatU[0] = val; MmuChanged(); break; case 529: ibatL[0] = val; MmuChanged(); break;
     case 530: ibatU[1] = val; MmuChanged(); break; case 531: ibatL[1] = val; MmuChanged(); break;
@@ -363,12 +376,30 @@ void EspressoCore::WriteSpr(uint32_t spr, uint32_t val) {
                 std::printf("[LC-DMA] %s mem=0x%08x lc=0x%08x bytes=%u\n",
                             isLoad ? "LOAD(MEM->LC)" : "STORE(LC->MEM)", memAddr, lcAddr, bytes);
             }
-            for (uint32_t off = 0; off < bytes; off += 4u) {
-                uint32_t v = 0;
-                if (isLoad) {
-                    if (Read32(memAddr + off, v)) Write32(lcAddr + off, v);
+            for (uint32_t off = 0; off < bytes; ) {
+                const uint32_t srcEa = isLoad ? (memAddr + off) : (lcAddr + off);
+                const uint32_t dstEa = isLoad ? (lcAddr + off) : (memAddr + off);
+                const uint32_t chunk = std::min({bytes - off, 0x1000u - (srcEa & 0xFFFu), 0x1000u - (dstEa & 0xFFFu)});
+                // Broadway supplies the physical RAM address in DMAU. Keep
+                // Espresso's translated path for Cafe address spaces.
+                const bool physical = bus_.CompatWindow();
+                uint32_t srcPa = srcEa, dstPa = dstEa;
+                uint8_t* sp = ((physical && isLoad) || Translate(srcEa, false, false, srcPa)) ? bus_.GetPpcPhysPtr(srcPa, chunk) : nullptr;
+                uint8_t* dp = ((physical && !isLoad) || Translate(dstEa, false, true, dstPa))  ? bus_.GetPpcPhysPtr(dstPa, chunk) : nullptr;
+                if (sp && dp) {
+                    std::memmove(dp, sp, chunk);
+                    if (!physical && !isLoad) {
+                        uintptr_t a = reinterpret_cast<uintptr_t>(dp) & ~uintptr_t(31);
+                        uintptr_t e = reinterpret_cast<uintptr_t>(dp) + chunk;
+                        for (; a < e; a += 32u) jit::NotifyCodeWrite(reinterpret_cast<const uint8_t*>(a));
+                    }
+                    off += chunk;
+                } else if (physical) {
+                    break;
                 } else {
-                    if (Read32(lcAddr + off, v)) Write32(memAddr + off, v);
+                    uint32_t v = 0;
+                    if (Read32(srcEa, v)) Write32(dstEa, v);
+                    off += 4u;
                 }
             }
             dmaL &= ~2u;
@@ -396,7 +427,7 @@ void EspressoCore::WriteSpr(uint32_t spr, uint32_t val) {
         // Bits 20..18 belong to cores 0..2. A sender writes the target's bit together with its own; the
         // receiving core's handler acknowledges by writing the register back with its own bit clear.
         if (coreId_ < 3) {
-            os_unfair_lock_lock(&s_iciLock);
+            s_iciLock.lock();
             if (!(val & (0x00100000u >> coreId_))) {
                 // A request repeated while the handler was already running must not be swallowed by this
                 // acknowledge: it gets one more pass.
@@ -412,7 +443,7 @@ void EspressoCore::WriteSpr(uint32_t spr, uint32_t val) {
                 s_iciReq[coreId_][n] = 1;
                 if (s_cores[n]) s_cores[n]->iciPending = true;
             }
-            os_unfair_lock_unlock(&s_iciLock);
+            s_iciLock.unlock();
         }
         bcr = val;
         break;

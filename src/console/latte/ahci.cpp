@@ -1,7 +1,8 @@
+#include <algorithm>
 #include "console/latte/ahci.h"
 #include "console/disc_drive.h"
 #include "console/memory.h"
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include <cstdio>
 
 namespace console {
@@ -57,7 +58,9 @@ void Ahci::Write32(uint32_t off, uint32_t val) {
                 rq.out.reserve(rq.room);
                 for (uint32_t r = 0; r < regions; r++) {
                     const uint32_t dba = rdLE32(ctba + 0x80 + r * 16), n = (rdLE32(ctba + 0x80 + r * 16 + 12) & 0x003FFFFFu) + 1u;
-                    for (uint32_t i = 0; i < n; i++) rq.out.push_back(bus_.Read8(dba + i));
+                    const size_t at = rq.out.size();
+                    rq.out.resize(at + n);
+                    bus_.DmaRead(dba, rq.out.data() + at, n);
                 }
                 rq.room = 0;
             }
@@ -65,7 +68,9 @@ void Ahci::Write32(uint32_t off, uint32_t val) {
             uint32_t done = 0;
             for (uint32_t r = 0; r < regions && done < answer.data.size(); r++) {
                 const uint32_t dba = rdLE32(ctba + 0x80 + r * 16), n = (rdLE32(ctba + 0x80 + r * 16 + 12) & 0x003FFFFFu) + 1u;
-                for (uint32_t i = 0; i < n && done < answer.data.size(); i++) bus_.Write8(dba + i, answer.data[done++]);
+                const uint32_t k = std::min<uint32_t>(n, uint32_t(answer.data.size()) - done);
+                bus_.DmaWrite(dba, answer.data.data() + done, k); // a block at a time, as the DMA engine moves it
+                done += k;
             }
             if (write) done = uint32_t(rq.out.size());
             if (trace) {

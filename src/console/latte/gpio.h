@@ -13,7 +13,7 @@ class Seeprom;
 //   pins 10..13  the serial EEPROM (console/seeprom.h): chip select, clock, data in, data out
 //   pin 28       the GamePad host chip's reset line, low for reset (the chip owner is told through pinsChanged)
 //   pin 0        "RTCSysInt" in IOSU's pin table: the clock chip's interrupt line, low when the power
-//                controller has an event (console/smc.h)
+//                controller has an event (console/smc.h). Wii mode selects the active-high power button instead.
 // Pin interrupts of this bank, by level: 0x2C LT_GPIO_INTLVL (the level that interrupts), 0x30 LT_GPIO_INTFLAG
 // (write one to clear; set again at once while the pin is still at that level), 0x34 LT_GPIO_INTMASK. A flag
 // that is set and unmasked holds Latte's interrupt 11. MCP gets both edges of pin 0 out of this by turning the

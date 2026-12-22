@@ -19,7 +19,7 @@
 // The interrupt controller, the timers, the DMA block and the SPI controller are the chip family's, shared with
 // the console's GamePad host chip (src/soc).
 //
-// ASSUMPTIONS: one instruction a clock period; the microsecond counter runs at 0.9973 of
+// ASSUMPTIONS (PHILOSOPHY.md rule 6): one instruction a clock period; the microsecond counter runs at 0.9973 of
 // its nominal rate (from the firmware's own trim, see soc.cpp).
 #include "gamepad/services.h"
 #include "soc/spi_device.h"
@@ -43,7 +43,7 @@ public:
     explicit Soc(const uint8_t* bootRom);
     ~Soc();
 
-    // STAND-IN: load the LVC_ program blob straight from the active INDX volume
+    // STAND-IN (PHILOSOPHY.md rule 6): load the LVC_ program blob straight from the active INDX volume
     // in flash into RAM at address 0, unmap the boot ROM, and start at 0.
     bool BootFromFlash(const uint8_t* flash, size_t size);
 

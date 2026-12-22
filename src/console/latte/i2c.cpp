@@ -1,7 +1,7 @@
 #include "console/latte/i2c.h"
 #include "console/hdmi_transmitter.h"
 #include "console/smc.h"
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include <cstdio>
 
 namespace console {

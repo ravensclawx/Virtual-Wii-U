@@ -1,87 +1,112 @@
 # Virtual Wii U
 
-[Download for Mac](https://github.com/ravensclawx/Virtual-Wii-U/releases/latest) · [Screenshots](https://ravensclawx.github.io/Virtual-Wii-U/#gallery)
+**Version 2.0.0** · [Setup](#set-up-your-wii-u) · [Build and test](Development.md) · [Published releases](https://github.com/ravensclawx/Virtual-Wii-U/releases)
 
-Virtual Wii U emulates the console and GamePad on Apple silicon. Each runs its own firmware and communicates over an emulated Wi-Fi link. Keep both screens in one window or switch to just the TV or GamePad.
+Virtual Wii U emulates the Wii U console and GamePad on Windows 10 and 11 (x86-64). The two devices run their own firmware and communicate over an emulated Wi-Fi link. Use both screens together, switch between them, or connect a supported physical GamePad.
 
-<img src="docs/media/menu.png" width="720" alt="WaraWara Plaza and the Wii U Menu running on Mac">
+Version 2 uses a Qt 6 interface and Vulkan 1.3 renderer. Releases target Windows only; macOS and Linux platform code remains in the repository for reference (the last full cross-platform snapshot is tagged `cross-platform-final`).
 
-**Experimental.** Some games have graphics or timing issues, and others won’t start. Online features depend on service availability.
+## Installation
 
-## Install
+Check the release notes for the available download. Back up your data folder before trying a new build. For a separate test console, launch the executable with `--data <empty folder>`. Settings may still be shared.
 
-You’ll need an Apple silicon Mac running macOS 27 or later, an internet connection for setup and keys from your own Wii U. The download includes runtime libraries and [Realtek adapter firmware](resources/firmware/NOTICE.txt). Wii U system software, keys, console identities and games are not included.
+| Platform | Requirements | Installation |
+| --- | --- | --- |
+| Windows | Windows 10 or 11, x86-64-v2, Vulkan 1.3 | Extract the entire Windows ZIP and open `Virtual Wii U.exe`. The app is unsigned, so Windows may warn the first time. |
 
-Download the ZIP from [Releases](https://github.com/ravensclawx/Virtual-Wii-U/releases/latest), unzip it and move **Virtual Wii U** to Applications. This build is ad hoc signed and hasn’t been notarized by Apple. macOS may block it on first launch.
+Verify your download against its SHA-256 file using `Get-FileHash` in PowerShell.
+
+## What works
+
+- **The window.** Qt 6 and Vulkan, with the menus, toolbar and settings windows of the Mac version (Input, Audio, GamePad Connection, Camera & Microphone) and the system software installer. It shows the television and GamePad screens side by side, or either one alone, and goes full screen.
+- **The console.** It boots its own software from your Wii U's system files to the Wii U Menu and runs retail disc images (`.wud`, `.wux`). Every processor (the Espresso's three cores, IOSU's ARM, the sound DSP and the GamePad's ARM) is translated to the host CPU’s instruction set. Performance varies by title, CPU, graphics driver and shader cache.
+- **Controls.** Keyboard and mouse: the mouse touches the GamePad's screen and points the Wii Remote. Game controllers through SDL3 (Xbox, PlayStation, Switch and others) can drive the GamePad, Pro Controller and Wii Remote, with rumble and motion sensors. Two people can play at once.
+- **Classic Controller and Classic Controller Pro.** Under Input → Pro Controller, choose the controller in the right column. Pair the Wii Remote. A Classic controller takes the Nunchuk’s place. MotionPlus is still missing.
+- **amiibo.** In System Settings → amiibo Settings, choose Register Owner and Nickname. Use GamePad → Scan amiibo to present your own raw NTAG215 dump. After saving, wait for the on-screen confirmation before choosing Remove amiibo. Changes go into a sibling file ending in `.written`. Keep it with the original.
+- **Wii mode is experimental.** The Mac headless build reaches the Wii Menu, edits Miis, opens the Electronic Manual, displays the Wii Shop Channel’s unavailable-service notice and returns to the Wii U Menu. Rendering remains incomplete. The drive takes Wii disc images (`.iso`) and the Wii Menu reads them, but no Wii game has been run yet. Wii mode needs a separate vWii Espresso Ancast key in addition to the vWii common key.
+- **Camera and microphone.** The GamePad's camera and microphone use your computer's own.
+- **Real GamePad.** A supported 5 GHz USB Wi-Fi adapter (RTL8822BU) can connect a real GamePad.
+
+## Not yet tried or not done
+
+- **Games.** Only a handful have been tried. Some will have graphics problems or won't start.
+- **First runs.** The first time a game draws something new, the graphics driver compiles a shader, and this can slow a game for a few seconds. Later runs use a cache.
+- **Hardware.** A physical GamePad paired on Windows with a NETGEAR A6150 using WinUSB. Audio and video quality are still being tested. Physical controllers, cameras and microphones still need broader testing.
 
 ## Set up your Wii U
 
-1. Select your region and system version. **Latest** is the default.
-2. For a fresh console, leave **Console Identity** blank. To import your console’s identity, select its matching `otp.bin` and `seeprom.bin` files.
-3. Enter any missing keys as 32 hexadecimal digits each. Importing an identity can supply four keys. You’ll still need the Espresso Ancast key.
-4. Click **Download & Install**. The installer downloads system software where available and creates a virtual NAND for your settings and saves.
-5. Allow camera and microphone access if you want to use them with the built-in GamePad. You can change these permissions later.
-6. The console and GamePad start automatically. When prompted, choose **Console → Press Sync** (⌘Y), then **GamePad → Press Sync** (Y). Tap the four symbols on the GamePad in the order shown on the TV.
-7. Follow the remaining prompts on the GamePad. On later launches, press ⌘P to turn on the console.
+You need keys from your Wii U. Wii U system software, keys, console identities and games are never included.
 
-To pair a physical GamePad, connect a supported RTL8822BU 5 GHz USB Wi-Fi adapter and choose **GamePad → Use Real GamePad**. Save your progress first. Switching modes restarts the console.
-
-## Play
-
-Choose **File → Insert Disc** (⌘O) to open a `.wud` or `.wux` image. Keep its 16-byte key in the same folder as `game.key` or give it the same base name as the image with the extension `.key`. The key can also be written as 32 hexadecimal digits. Press ⌘E to eject.
-
-| Action | Shortcut |
-| --- | --- |
-| Both screens, TV only, GamePad only | ⌘1, ⌘2, ⌘3 |
-| Full screen | ⌃⌘F |
-| Input, Audio, GamePad Connection | ⌘I, ⇧⌘A, ⇧⌘N |
-| Console power, sync | ⌘P, ⌘Y |
-| Scan amiibo, remove amiibo | ⌘B, ⇧⌘B |
-| Take a screenshot, open screenshots folder | ⌘S, ⇧⌘S |
-
-Virtual Wii U follows your Mac’s Light or Dark appearance automatically. Display transitions follow the Mac’s Reduce Motion setting.
-
-Click the GamePad screen to touch it. The **GamePad** menu includes power, volume, battery, headphones and amiibo. Choose **GamePad → Camera & Microphone…** to review access or grant it later. The built-in GamePad uses only devices allowed by macOS. Speaker playback needs no microphone access.
-
-## Controllers
-
-Press **⌘I** and choose which controller the keyboard controls. The GamePad is selected by default. Click a binding to change it or right-click to clear it.
-
-The **GamePad** menu shows the current keys while the keyboard controls the built-in GamePad. By default, press **P** for Power, **Y** for Sync, **T** for TV, and **[** or **]** to lower or raise the volume.
-
-<img src="docs/media/controls.png" width="700" alt="Keyboard shortcuts and profiles for the Wii U GamePad">
-
-With the Wii U Menu open, press **⌘I** and select **Wii Remote** or **Pro Controller**. Click **Pair**. Wait for **Connected**. The app reads the controller tables from your system software during pairing. For the Wii Remote, you can also attach a Nunchuk or use your mouse as the pointer.
-
-| GamePad | Keyboard |
-| --- | --- |
-| A, B, X, Y | L, K, I, J |
-| Control Pad | Arrow keys |
-| Left stick | W, A, S, D |
-| Right stick | U, B, N, M |
-| Stick clicks | F, G |
-| L, R, ZL, ZR | Q, E, Z, X |
-| Plus, Minus, Home | Return, Delete, H |
-| Power, TV, Sync | P, T, Y |
-| Volume down and up | [ and ] |
-
-## Storage and privacy
-
-- **File → Open System Data Folder** opens `~/Library/Application Support/Virtual Wii U`. Quit before copying it. Back up the entire folder to keep saves and pairing data together.
-- **Virtual Wii U → Install System Software** creates a new system. If you restart to install it, the old system and saves move to a **Previous System** folder.
-- **File → SD Card** and **File → USB Drive** connect disk images. The console writes to them directly. Back them up before use.
-- Screenshots go to `~/Pictures/Virtual Wii U`. Logs go to `~/Library/Logs/Virtual Wii U` when launched from Finder. Check both for personal information before sharing.
-
-## Build from source
-
-Install the Xcode Command Line Tools and Homebrew, then run these commands from the repository root.
+At the first start the program asks for them (import `keys.txt`, and optionally `otp.bin` and `seeprom.bin` for your console's identity), downloads the system software from Nintendo and prepares the console and GamePad. **Settings > Install System Software** installs another version later. Without a window:
 
 ```sh
-brew install cmake ninja pkgconf sdl2-compat sdl3 openssl@3
-tools/package.sh
-open "dist/Virtual Wii U.app"
+virtual-wii-u --provision <data folder> --keys keys.txt --region usa --version latest
 ```
 
-The packaging script builds the patched x264 encoder, bundles the libraries and creates a ZIP and SHA-256 checksum in `dist/`. It signs the app locally unless you set `SIGN_IDENTITY`.
+For Wii mode, the installer also needs the vWii common key and vWii Espresso Ancast key. See the [system software guide](Development.md#system-software) for supported imports.
+
+Regions are `usa`, `eur` and `jpn`. To use your console's identity, add `--otp otp.bin --seeprom seeprom.bin`.
+
+## Real GamePad on Windows
+
+Extract the whole ZIP. Leave `GamePadAdapter.exe` beside `Virtual Wii U.exe`. Plug in a dedicated supported USB Wi-Fi adapter, such as the NETGEAR A6150 (0846:9055). Keep your internet connection on another adapter. Save your game, then choose **GamePad → Use Real GamePad**.
+
+If asked, check the model, choose **Set Up Adapter** and approve the Windows administrator prompt. Windows uses its built-in WinUSB driver. No extra download is needed. The adapter stops working as an ordinary network connection while dedicated to the GamePad. If several adapters match, leave only the one you want plugged in for setup.
+
+After the USB check, restart the console when prompted. Choose **Console → Press Sync**, press the red SYNC button on the physical GamePad and enter the four symbols shown on the TV. To request the previous driver, switch back to the built-in GamePad and open **Settings → GamePad Connection → Restore Previous Driver**. This requires a backup driver saved by Windows.
+
+## Run
+
+```sh
+virtual-wii-u                                   # the window
+virtual-wii-u --headless --data <data folder> --control <pipe>
+```
+
+During first-time pairing, select **Console → Press Sync**, then **GamePad → Press Sync**. Tap the four symbols on the GamePad in the order shown on the TV. To pair a physical GamePad, save first and choose **GamePad → Use Real GamePad**. Changing modes restarts the console.
+
+For disc images, keep the corresponding 16-byte key or its 32-digit hexadecimal representation beside the image as `game.key` or with the same base name and a `.key` extension. Use copies of SD and USB images when testing writes.
+
+The console starts in stand-by: press **Ctrl+P** (its POWER button) or the toolbar's Power button. Every action is in the menus; their shortcuts:
+
+| Keys | |
+| --- | --- |
+| Ctrl+1, Ctrl+2, Ctrl+3 | both screens, TV only, GamePad only |
+| F11, Alt+Enter, Ctrl+F | full screen (Escape leaves it) |
+| Ctrl+P, Ctrl+Y, Ctrl+E | the console's POWER, SYNC and EJECT buttons (F12 is SYNC too) |
+| Ctrl+Shift+P, Ctrl+Shift+Y, Ctrl+T | the GamePad's POWER, SYNC and TV buttons |
+| Ctrl+Up, Ctrl+Down | the GamePad's volume |
+| Ctrl+O | insert a disc (`.wud`/`.wux`); dropping one on the window works too |
+| Ctrl+D, Ctrl+U (with Shift: remove) | SD card image, USB drive image |
+| Ctrl+B (with Shift: remove) | scan an amiibo |
+| Ctrl+S | screenshot, to Pictures/Virtual Wii U |
+| Ctrl+Shift+S | open the screenshots folder |
+| Ctrl+I, Ctrl+Shift+A, Ctrl+Shift+N | the Input, Audio and GamePad Connection windows |
+| Ctrl+M | minimise |
+| Alt+F4, Ctrl+Q | exit (the console is turned off first) |
+
+The mouse touches the GamePad's screen. Every control's key, and the game controller button beside it, can be changed in the Input window (**Settings > Input**).
+
+### Game controllers
+
+Plug in a game controller at any time; it drives the emulated controller in use (the GamePad unless chosen otherwise). Buttons go by their place, as on a Nintendo controller, whatever is printed on them:
+
+| Host controller | GamePad and Pro Controller | Wii Remote (held sideways, with a Nunchuk's controls) |
+| --- | --- | --- |
+| right / bottom / top / left face button | A / B / X / Y | 2 / 1 / A / B |
+| D-pad | D-pad | D-pad, turned a quarter (Up is the remote's Right) |
+| left / right stick | left / right stick (and clicks) | left stick: Nunchuk stick |
+| L / R shoulder | L / R | L: Nunchuk C; R: shake |
+| left / right trigger | ZL / ZR | left: Nunchuk Z |
+| Start / Back / Guide | + / − / HOME | + / − / HOME |
+
+The sticks are analog. Rumble comes back to the controller, and a controller with motion sensors moves the GamePad and the Wii Remote. Each emulated controller can be given its own host controller (`Input.<controller>.device` in `settings.ini`, the controller's SDL GUID), so two people can play the GamePad and a Pro Controller at once; bindings are `Input.<controller>.pad`.
+
+The control pipe takes the commands in [control.h](src/app/control.h): GamePad touches and buttons, controllers, discs, SD cards, USB drives, power, screenshots and `quit`. On Linux and macOS the pipe is a FIFO at the path you give. On Windows it is the named pipe `\\.\pipe\<name>`.
+
+On macOS the default data folder and settings live in `~/Library/Application Support/Virtual Wii U`. The default data folder is `~/.local/share/virtual-wii-u` on Linux and `%LOCALAPPDATA%\Virtual Wii U` on Windows. Settings are kept in `settings.ini`, in `~/.config/virtual-wii-u` or `%APPDATA%\Virtual Wii U`.
+
+## Development
+
+Read the [emulation rules](PHILOSOPHY.md) and the [codebase map](ARCHITECTURE.md). The project models hardware interfaces and runs the guest software unchanged.
 
 Virtual Wii U is licensed under [GPL v3 or later](LICENSE). This independent project is unaffiliated with Nintendo.

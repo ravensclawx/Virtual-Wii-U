@@ -1,13 +1,16 @@
+#include <chrono>
+#include <thread>
 // See uart.h.
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "gamepad/uart.h"
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
+#include "host/posix.h"
+#if !defined(_WIN32)
 #include <termios.h>
-#include <unistd.h>
+#endif
 #include <vector>
 
 namespace gamepad {
@@ -34,7 +37,7 @@ struct Uart::Impl {
         int o = 0;
         while (o < tx_n) {
             ssize_t w = write(pty, txbuf + o, tx_n - o);
-            if (w > 0) o += (int)w; else if (errno == EAGAIN || errno == EINTR) usleep(100); else break;
+            if (w > 0) o += (int)w; else if (errno == EAGAIN || errno == EINTR) std::this_thread::sleep_for(std::chrono::microseconds(100)); else break;
         }
         tx_n = 0;
     }
@@ -146,6 +149,9 @@ struct Uart::Impl {
     explicit Impl(Services& soc) : soc(soc) {
         soc.Map(0xf0004c00, 0xc0, "uart", [this](uint32_t off, int size) { return Read(off, size); }, [this](uint32_t off, uint32_t val, int size) { Write(off, val, size); });
         if (!debug::Value("pad.uart.pty")) return;
+#if defined(_WIN32)
+        fprintf(stderr, "[uart] pad.uart.pty: Windows has no pseudo-terminals; UART1 is not connected (use pad.uart to see what it sends)\n");
+#else
         pty = posix_openpt(O_RDWR | O_NOCTTY);
         if (pty < 0 || grantpt(pty) || unlockpt(pty)) { perror("[uart] pty"); pty = -1; return; }
         const char *name = ptsname(pty);
@@ -155,6 +161,7 @@ struct Uart::Impl {
         fprintf(stderr, "[uart] UART1 is on %s\n", name);
         FILE *f = debug::Value("pad.uart.pty.file") ? fopen(debug::Value("pad.uart.pty.file"), "w") : NULL;
         if (f) { fprintf(f, "%s\n", name); fclose(f); }
+#endif
     }
     ~Impl() { if (pty >= 0) close(pty); if (pty_slave >= 0) close(pty_slave); }
 };

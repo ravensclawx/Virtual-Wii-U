@@ -6,7 +6,7 @@
 // block says at its own place where the knowledge comes from and what is still a guess: the blocks this chip
 // shares with the GamePad's chip in src/soc, the flash in flash.h, the Wi-Fi chip in wifi.h, the rest in soc.cpp.
 //
-// STAND-INS inside this model, all at hardware boundaries:
+// STAND-INS inside this model (rule 6 of PHILOSOPHY.md), all at hardware boundaries:
 //   - the serial flash's contents are assembled from the update file (no bootloader, no settings area);
 //   - the Wi-Fi chip is answered at its SDIO interface (identity, memory, control messages); the chip's own
 //     program, which the firmware uploads, is not run, and in place of a radio it has the air (air/air.h), on which

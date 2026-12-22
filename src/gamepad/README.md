@@ -2,7 +2,7 @@
 
 Virtual Wii U models the GamePad’s ARM926 processor and the blocks of its system chip.
 The model began as the separate program wup-emu. It runs the GamePad firmware on a dedicated
-thread in `gamepad.cpp`. The boot ROM handoff is a stand-in.
+thread in `gamepad.cpp`. The boot ROM handoff is a [stand-in](../../PHILOSOPHY.md).
 The host uses `gamepad.h` for the display, sound, buttons, sticks, touch panel and NFC reader.
 The GamePad communicates with the console only through the radio model in `../air/air.h`.
 
@@ -33,19 +33,22 @@ output as `[fw] ...`; the other debug switches are the `pad.` ones in `--debug-l
 | SD host (SDHCI) + Broadcom BCM4319 SDIO Wi-Fi | 0xE0010000, IRQ 2 | host + card + backplane modelled; firmware download accepted; a stand-in dongle answers the control messages. As a station it scans, joins and exchanges frames on the air (`../air/air.h`) |
 | Audio out (DMA ring → I2S) | 0xF0005400, IRQ 23 | 48 or 24 kHz stereo (control bit 22) → the GamePad's loudspeaker at 48 kHz; codec DAC volume/mute (volume slider) applied |
 | Audio capture block | 0xF0005480 | 180 Hz frame tick (IRQ 30) that paces input polling (the microphone is the block at 0xF0005440) |
-| Video decoder | 0xF0008480 / 0xF0008C00, IRQ 18 | the firmware's queue, ring and events; pictures decoded with VideoToolbox (macOS). The stream's settings are assumptions, listed in `video_decoder.h` |
+| Video decoder | 0xF0008480 / 0xF0008C00, IRQ 18 | the firmware's queue, ring and events; pictures decoded with FFmpeg. The stream's settings are assumptions, listed in `video_decoder.h` |
 | NFC reader chip | SPI, CS = GPIO 0xF0005104, interrupt = GPIO 0xF000510C | a stand-in that answers the firmware's start-up (reset, patch download, init, configuration) and discovery, and presents one Type 2 tag from a dump file (see below) |
-| Microphone | 0xF0005440 | the sound input block, filled from the Mac's microphone |
-| Camera | | the video input and encoder, fed from the Mac's camera |
+| Microphone | 0xF0005440 | the sound input block, filled from the host's microphone |
+| Camera | | the video input and encoder, fed from the host's camera |
 | Infrared port | 0xF0004C80 (serial port 2), IRQ 5 | the registers the firmware's driver uses; what it sends is kept and shown (`pad.ir`: the TV Remote's codes as on/off times); nothing is in front of it, so nothing arrives. The light itself is not modelled |
 | Sensor Bar lights | pin 0xF0005118 | on while the pin is high; a Wii Remote pointed at the GamePad's screen then sees them. Not yet seen switched on |
 
 ## amiibo
 
-GamePad ▸ Hold amiibo to Reader… puts a tag dump (NTAG215, 540 bytes, your own) on the reader. Writes go to
-`FILE.written`, which is used in place of the file from then on; the dump itself is never changed. Checked only
-with made-up tags: the firmware reads them completely and the console's amiibo Settings answers "This amiibo is
-not supported." for an empty one. A real amiibo dump has not been tried.
+GamePad → Scan amiibo presents a raw NTAG215 dump. A full image is 540 bytes. The reader accepts
+whole pages from 520 through 540 bytes. The original stays unchanged. A successful write replaces
+`FILE.written` atomically and later scans use that file. An incomplete sidecar is reported to the user.
+
+The console’s amiibo Settings read a Mario dump and completed owner registration on Windows and
+Apple silicon. The synthetic `amiibo test` image exercises reader traffic and has no valid figure data.
+The emulator does not need an amiibo retail key file for this path.
 
 ## Licence
 

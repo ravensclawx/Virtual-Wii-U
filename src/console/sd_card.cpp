@@ -7,7 +7,7 @@ namespace console {
 
 namespace {
 enum : uint32_t {
-    kOutOfRange = 1u << 31, kEraseParam = 1u << 27, kWpViolation = 1u << 26, kIllegalCommand = 1u << 22,
+    kOutOfRange = 1u << 31, kAddressError = 1u << 30, kBlockLengthError = 1u << 29, kEraseParam = 1u << 27, kWpViolation = 1u << 26, kIllegalCommand = 1u << 22,
     kReadyForData = 1u << 8, kAppCmd = 1u << 5,
     kVoltages = 0x00FF8000u,                 // 2.7 to 3.6 V
 };
@@ -64,7 +64,7 @@ void SdCard::Cid(uint8_t b[16]) const {
     std::memcpy(b, kCid, 16);
 }
 
-// CSD version 2.0 (Physical Layer Specification 2.00, 5.3.3).
+// CSD versions 1 and 2 (Physical Layer Specification, 5.3.2 and 5.3.3).
 void SdCard::Csd(uint8_t b[16]) const {
     const uint32_t cSize = sectors_ / 1024u - 1u;
     b[0] = 0x40;                        // version 2.0
@@ -81,6 +81,19 @@ void SdCard::Csd(uint8_t b[16]) const {
     b[11] = 0x80;
     b[12] = 0x0A;                       // write speed factor, 512-byte write blocks
     b[13] = 0x40;
+    if (!HighCapacity()) {
+        // C_SIZE_MULT=7 gives 512 native blocks per unit. For 1-2 GiB
+        // cards advertise 1024-byte native blocks and partial reads.
+        const bool large = sectors_ > 0x200000u;
+        const uint32_t size = sectors_ / (large ? 1024 : 512) - 1;
+        b[0] = 0;
+        b[5] = large ? 0x5A : 0x59;
+        b[6] = uint8_t((large ? 0x80 : 0) | (size >> 10));
+        b[7] = uint8_t(size >> 2);
+        b[8] = uint8_t((size << 6) | 0x36);
+        b[9] = 0xDB;
+        b[10] = 0xFF;
+    }
     b[14] = WriteProtected() ? 0x20 : 0x00;   // permanent write protection
     b[15] = 0x01;
 }
@@ -114,6 +127,15 @@ Emmc::Answer SdCard::Command(uint8_t cmd, uint32_t arg) {
         // Any other command after CMD55 is taken as the ordinary command.
     }
 
+    if (!HighCapacity() && state_ == Tran &&
+        (cmd == 17 || cmd == 18 || cmd == 24 || cmd == 25 || cmd == 32 || cmd == 33)) {
+        if (arg % 512) {
+            errors_ |= kAddressError;
+            a.r[0] = Status();
+            return a;
+        }
+        arg = SectorAddress(arg);
+    }
     switch (cmd) {
     case 0:                                                 // GO_IDLE_STATE
         PowerCycle();
@@ -185,8 +207,9 @@ Emmc::Answer SdCard::Command(uint8_t cmd, uint32_t arg) {
         state_ = Inactive;
         a.reply = Reply::None;
         break;
-    case 16:                                                // SET_BLOCKLEN: a high-capacity card's blocks are 512 bytes
+    case 16:                                                // SET_BLOCKLEN
         if (state_ != Tran) return silent(true);
+        if (!HighCapacity() && arg != 512) errors_ |= kBlockLengthError;
         a.r[0] = Status();
         break;
     case 6: {                                               // SWITCH_FUNC
@@ -271,8 +294,8 @@ Emmc::Answer SdCard::Application(uint8_t cmd, uint32_t arg) {
         if (!(arg & kVoltages)) { state_ = Inactive; return a; }
         // A high-capacity card starts only for a host that has said it knows such cards (and has asked for
         // the interface condition first); for any other it stays busy.
-        if (!(arg & 0x40000000u) || !ifCond_) return a;
-        a.r[0] = 0x80000000u | 0x40000000u | kVoltages;     // powered up, high capacity
+        if (HighCapacity() && (!(arg & 0x40000000u) || !ifCond_)) return a;
+        a.r[0] = 0x80000000u | (HighCapacity() ? 0x40000000u : 0u) | kVoltages;
         state_ = Ready;
         return a;
     }

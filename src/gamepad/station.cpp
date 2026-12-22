@@ -1,5 +1,5 @@
 // See station.h.
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "gamepad/station.h"
 #include "air/air.h"
 #include <cstdio>

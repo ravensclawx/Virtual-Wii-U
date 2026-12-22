@@ -1,7 +1,6 @@
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "app/audio.h"
-#include <SDL2/SDL.h>
-#include <CoreAudio/CoreAudio.h>
+#include <SDL3/SDL.h>
 #include <vector>
 #include <algorithm>
 #include <cmath>
@@ -13,66 +12,115 @@ namespace app {
 Audio::Audio() = default;
 Audio::~Audio() { Shutdown(); }
 
-// How many channels the Mac's default output device has (2 when it cannot be asked).
-static int MacOutputChannels() {
-    AudioObjectPropertyAddress at = { kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
-    AudioDeviceID device = 0;
-    UInt32 size = sizeof device;
-    if (AudioObjectGetPropertyData(kAudioObjectSystemObject, &at, 0, nullptr, &size, &device) != noErr) return 2;
-    at = { kAudioDevicePropertyStreamConfiguration, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain };
-    if (AudioObjectGetPropertyDataSize(device, &at, 0, nullptr, &size) != noErr || size < sizeof(AudioBufferList)) return 2;
-    std::vector<uint8_t> store(size);
-    auto* list = reinterpret_cast<AudioBufferList*>(store.data());
-    if (AudioObjectGetPropertyData(device, &at, 0, nullptr, &size, list) != noErr) return 2;
-    int n = 0;
-    for (UInt32 i = 0; i < list->mNumberBuffers; i++) n += int(list->mBuffers[i].mNumberChannels);
-    return n > 0 ? n : 2;
+// How many channels the host's default output device has (2 when it cannot be asked).
+static int HostOutputChannels() {
+    SDL_AudioSpec spec{};
+    int frames = 0;
+    if (!SDL_GetAudioDeviceFormat(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, &frames)) return 2;
+    return spec.channels > 0 ? spec.channels : 2;
 }
 
 bool Audio::Init(int sampleRate, bool surround) {
-    if (devId_ != 0) return true;
-    if (SDL_WasInit(SDL_INIT_AUDIO) == 0 && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+    if (out_) return true;
+    SDL_SetHint(SDL_HINT_AUDIO_DEVICE_SAMPLE_FRAMES, "512");
+    if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
         std::fprintf(stderr, "[AUDIO] SDL_InitSubSystem(AUDIO) failed: %s\n", SDL_GetError());
         return false;
     }
-    SDL_AudioSpec want{}, have{};
-    want.freq = sampleRate;
-    want.format = AUDIO_S16SYS;
-    // Six channels only for a surround television and a Mac output that has six of its own (SDL's order for
+    // Six channels only for a surround television and a host output that has six of its own (SDL's order for
     // six: front left, front right, front centre, low frequencies, back left, back right). ASSUMPTION: that a
     // device with six channels or more has its first six wired as 5.1 loudspeakers.
-    const int macChannels = surround ? MacOutputChannels() : 2;
-    outChannels_ = macChannels >= 6 ? 6 : 2;
-    want.channels = Uint8(outChannels_);
-    want.samples = 512;
-    want.userdata = this;
-    want.callback = [](void* self, Uint8* stream, int len) { auto* a = static_cast<Audio*>(self); a->Mix(reinterpret_cast<int16_t*>(stream), len / (2 * a->outChannels_)); };
-    devId_ = SDL_OpenAudioDevice(nullptr, 0, &want, &have, 0);
-    if (devId_ == 0) { std::fprintf(stderr, "[AUDIO] SDL_OpenAudioDevice failed: %s\n", SDL_GetError()); return false; }
-    SDL_PauseAudioDevice(devId_, 0);
-    std::printf("[AUDIO] output open: %d Hz, %d channels, blocks of %d frames\n", have.freq, have.channels, have.samples);
-    if (surround) std::printf("[AUDIO] the Mac's output device has %d channels: six-channel sound from the television is %s\n", macChannels,
+    const int hostChannels = surround ? HostOutputChannels() : 2;
+    outChannels_ = hostChannels >= 6 ? 6 : 2;
+    const SDL_AudioSpec spec{SDL_AUDIO_S16, outChannels_, sampleRate};
+    out_ = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, [](void* self, SDL_AudioStream* stream, int additional, int) {
+        auto* a = static_cast<Audio*>(self);
+        const int frames = additional / (2 * a->outChannels_);
+        if (frames <= 0) return;
+        a->mixBuf_.resize(size_t(frames) * size_t(a->outChannels_));
+        a->Mix(a->mixBuf_.data(), frames);
+        SDL_PutAudioStreamData(stream, a->mixBuf_.data(), frames * 2 * a->outChannels_);
+    }, this);
+    if (!out_) { std::fprintf(stderr, "[AUDIO] the host's output could not be opened: %s\n", SDL_GetError()); return false; }
+    SDL_ResumeAudioStreamDevice(out_);
+    std::printf("[AUDIO] output open: %d Hz, %d channels\n", sampleRate, outChannels_);
+    if (surround) std::printf("[AUDIO] the host's output device has %d channels: six-channel sound from the television is %s\n", hostChannels,
                               outChannels_ == 6 ? "played on six" : "mixed down to two");
     return true;
 }
 
-void Audio::Microphone(bool wanted, void (*give)(const int16_t*, int)) {
-    if (wanted == (micId_ != 0) || (wanted && micFailed_)) return;
-    if (!wanted) { SDL_CloseAudioDevice(micId_); micId_ = 0; std::printf("[AUDIO] the Mac's microphone is closed\n"); return; }
-    if (!SDL_WasInit(SDL_INIT_AUDIO) && SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) { micFailed_ = true; return; }
-    SDL_AudioSpec want{}, have{};
-    want.freq = 48000; want.format = AUDIO_S16SYS; want.channels = 1; want.samples = 480;
-    want.userdata = reinterpret_cast<void*>(give);
-    want.callback = [](void* user, Uint8* data, int bytes) { reinterpret_cast<void (*)(const int16_t*, int)>(user)(reinterpret_cast<const int16_t*>(data), bytes / 2); };
-    micId_ = SDL_OpenAudioDevice(nullptr, 1, &want, &have, 0);
-    if (micId_ == 0) { micFailed_ = true; std::fprintf(stderr, "[AUDIO] the Mac's microphone could not be opened: %s\n", SDL_GetError()); return; }
-    SDL_PauseAudioDevice(micId_, 0);
-    std::printf("[AUDIO] the Mac's microphone is open for the GamePad's\n");
+std::vector<std::string> Audio::ListMicrophones() {
+    std::vector<std::string> out;
+    if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) return out;
+    int count = 0;
+    SDL_AudioDeviceID* devs = SDL_GetAudioRecordingDevices(&count);
+    for (int i = 0; devs && i < count; i++) {
+        if (const char* name = SDL_GetAudioDeviceName(devs[i]); name && *name) out.emplace_back(name);
+    }
+    SDL_free(devs);
+    return out;
+}
+
+void Audio::Microphone(bool wanted, void (*give)(const int16_t*, int), const std::string& device) {
+    static Uint64 s_retryAt = 0;
+    if (!wanted) {
+        if (mic_) {
+            SDL_DestroyAudioStream(mic_);
+            mic_ = nullptr;
+            std::printf("[AUDIO] the host's microphone is closed\n");
+        }
+        micDevice_.clear();
+        micFailed_ = false;
+        s_retryAt = 0;
+        return;
+    }
+    if (mic_ && device == micDevice_) return;
+    if (mic_) {
+        SDL_DestroyAudioStream(mic_);
+        mic_ = nullptr;
+        micFailed_ = false;
+        s_retryAt = 0;
+    }
+    if (micFailed_ && device == micDevice_ && SDL_GetTicks() < s_retryAt) return;
+    micDevice_ = device;
+    micFailed_ = false;
+    s_retryAt = SDL_GetTicks() + 2000;
+    if (!SDL_WasInit(SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) { micFailed_ = true; return; }
+    SDL_AudioDeviceID devId = SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
+    if (!device.empty()) {
+        int count = 0;
+        SDL_AudioDeviceID* devs = SDL_GetAudioRecordingDevices(&count);
+        for (int i = 0; devs && i < count; i++) {
+            const char* name = SDL_GetAudioDeviceName(devs[i]);
+            if (name && device == name) { devId = devs[i]; break; }
+        }
+        SDL_free(devs);
+    }
+    micGive_ = give;
+    const SDL_AudioSpec spec{SDL_AUDIO_S16, 1, 48000};
+    mic_ = SDL_OpenAudioDeviceStream(devId, &spec, [](void* self, SDL_AudioStream* stream, int, int) {
+        auto* a = static_cast<Audio*>(self);
+        int16_t buf[1024];
+        // Drain all converted bytes available in the stream rather than capping by raw input `additional`.
+        for (;;) {
+            const int got = SDL_GetAudioStreamData(stream, buf, int(sizeof buf));
+            if (got <= 0) break;
+            a->micGive_(buf, got / 2);
+        }
+    }, this);
+    if (!mic_) {
+        micFailed_ = true;
+        std::fprintf(stderr, "[AUDIO] the host's microphone could not be opened: %s\n", SDL_GetError());
+        return;
+    }
+    SDL_ResumeAudioStreamDevice(mic_);
+    const char* name = SDL_GetAudioDeviceName(SDL_GetAudioStreamDevice(mic_));
+    std::printf("[AUDIO] the host's microphone is open for the GamePad's: %s\n", name ? name : "default");
 }
 
 void Audio::Shutdown() {
-    if (micId_ != 0) { SDL_CloseAudioDevice(micId_); micId_ = 0; }
-    if (devId_ != 0) { SDL_CloseAudioDevice(devId_); devId_ = 0; }
+    if (mic_) { SDL_DestroyAudioStream(mic_); mic_ = nullptr; }
+    if (out_) { SDL_DestroyAudioStream(out_); out_ = nullptr; }
 }
 
 void Audio::Ring::Write(const int16_t* frames, int n) {
@@ -132,6 +180,9 @@ bool Audio::Ring::ApplyStretch(int lag) {
     xfadeLen = kXfade;
     // Advance past the crossfaded `kXfade` frames so after `xfade` drains, normal reads continue seamlessly at `rew + kXfade`.
     r.store((rew + uint32_t(kXfade)) % kRing, std::memory_order_release);
+    // Keep `played` accurate to the remaining valid history behind the rewound read pointer.
+    const uint32_t rewound = uint32_t(lag - kXfade);
+    played = played > rewound ? played - rewound : 0u;
     frac = 0.0;
     return true;
 }
@@ -157,7 +208,7 @@ bool Audio::Ring::Read(double step, float* out) {
 }
 
 void Audio::PushSamplesBe16(const uint8_t* data, size_t numBytes, int channels) {
-    if (devId_ == 0 || !data || (channels != 2 && channels != kTvChannels)) return;
+    if (!out_ || !data || (channels != 2 && channels != kTvChannels)) return;
     const size_t frameBytes = size_t(channels) * 2;
     int16_t block[256 * kTvChannels];
     for (size_t i = 0; i + frameBytes <= numBytes; ) {
@@ -198,19 +249,24 @@ void Audio::Mix(int16_t* out, int frames) {
         tvFill_ = haveTv;
         padPlaying_ = false;
     }
-    if (!tvPlaying_ && haveTv >= kTarget / 2) { tvPlaying_ = true; tvFill_ = haveTv; tv_.frac = 0; tv_.xfadePos = tv_.xfadeLen = 0; tv_.played = 0; padPlaying_ = false; }
-    // When guest runs below 100% speed (e.g. during Wii U Chat calls), smoothly time-stretch with a pitch-locked
-    // 10 ms Hann WSOLA grain before the ring can run dry, eliminating 100-150 ms silence dropouts on voice and SFX.
-    if (tvPlaying_ && haveTv < kTarget / 2 && tv_.xfadePos >= tv_.xfadeLen) {
+    // Start playback once the ring has built a healthy 75 ms lead (`kTarget * 3 / 4`), and only
+    // engage WSOLA time-stretch when approaching underrun (< 33 ms, `kTarget / 3`). That hysteresis
+    // ensures WSOLA never triggers on normal 100%-speed jitter right after startup.
+    if (!tvPlaying_ && haveTv >= kTarget * 3 / 4) { tvPlaying_ = true; tvFill_ = haveTv; tv_.frac = 0; tv_.xfadePos = tv_.xfadeLen = 0; tv_.played = 0; padPlaying_ = false; }
+    // When guest runs below 100% speed (e.g. during heavy scenes or Wii U Chat calls), smoothly
+    // time-stretch with a pitch-locked 10 ms Hann WSOLA grain before the ring can run dry.
+    if (tvPlaying_ && haveTv < kTarget / 3 && tv_.xfadePos >= tv_.xfadeLen) {
         const int lag = tv_.FindStretchLag();
         if (tv_.ApplyStretch(lag)) {
+            stretched_++;
             haveTv = tv_.Have() + (tv_.xfadeLen - tv_.xfadePos);
-            if (padPlaying_ && pad_.xfadePos >= pad_.xfadeLen && havePad < kTarget * 3 / 4) {
-                if (pad_.ApplyStretch(lag)) havePad = pad_.Have() + (pad_.xfadeLen - pad_.xfadePos);
+            if (padPlaying_ && pad_.xfadePos >= pad_.xfadeLen && havePad < kTarget / 2) {
+                const int padLag = pad_.FindStretchLag();
+                if (pad_.ApplyStretch(padLag)) havePad = pad_.Have() + (pad_.xfadeLen - pad_.xfadePos);
             }
         }
     }
-    if (padPlaying_ && havePad < kTarget / 2 && pad_.xfadePos >= pad_.xfadeLen) {
+    if (padPlaying_ && havePad < kTarget / 3 && pad_.xfadePos >= pad_.xfadeLen) {
         const int lag = pad_.FindStretchLag();
         if (pad_.ApplyStretch(lag)) havePad = pad_.Have() + (pad_.xfadeLen - pad_.xfadePos);
     }
@@ -224,9 +280,9 @@ void Audio::Mix(int16_t* out, int frames) {
     }
     // With no sound from the television at all (the console is off and the GamePad is in its own menu) the
     // GamePad's sound plays alone, paced by its own waiting; it joins the television's again when that starts.
-    if (!padPlaying_ && !tvPlaying_ && haveTv == 0 && havePad >= kTarget / 2) { padPlaying_ = true; padFill_ = havePad; pad_.frac = 0; pad_.xfadePos = pad_.xfadeLen = 0; pad_.played = 0; }
+    if (!padPlaying_ && !tvPlaying_ && haveTv == 0 && havePad >= kTarget * 3 / 4) { padPlaying_ = true; padFill_ = havePad; pad_.frac = 0; pad_.xfadePos = pad_.xfadeLen = 0; pad_.played = 0; }
     const bool padAlone = padPlaying_ && !tvPlaying_;
-    if (padAlone && havePad < kTarget / 2 && pad_.xfadePos >= pad_.xfadeLen) {
+    if (padAlone && havePad < kTarget / 3 && pad_.xfadePos >= pad_.xfadeLen) {
         const int lag = pad_.FindStretchLag();
         if (pad_.ApplyStretch(lag)) havePad = pad_.Have() + (pad_.xfadeLen - pad_.xfadePos);
     }
@@ -240,7 +296,7 @@ void Audio::Mix(int16_t* out, int frames) {
     const bool muted = muted_.load(std::memory_order_relaxed);
     const bool tvActive = !muted && tvOn_.load(std::memory_order_relaxed);
     const bool padActive = !muted && padOn_.load(std::memory_order_relaxed);
-    // When both TV and GamePad play into the Mac's single output, apply -3 dB equal-power scaling so
+    // When both TV and GamePad play into the host's single output, apply -3 dB equal-power scaling so
     // identical streams (like Wii U Chat voice + SFX) don't double-sum into hard clipping.
     constexpr float kMinus3dB = 0.70710678f;
     const float dualScale = (tvActive && padActive && tvPlaying_ && padPlaying_) ? kMinus3dB : 1.0f;
@@ -248,7 +304,7 @@ void Audio::Mix(int16_t* out, int frames) {
     const float padGain = padActive ? dualScale : 0.0f;
     // The television's six channels are front left, front right, centre, low frequencies, surround left,
     // surround right; with two-channel sound the last four are silent.
-    // On six Mac channels each goes to its own loudspeaker (SDL's order for six is the same). On two they are
+    // On six host channels each goes to its own loudspeaker (SDL's order for six is the same). On two they are
     // mixed down by the coefficients of ITU-R BS.775: left + 0.7071 centre + 0.7071 surround left, and the same
     // on the right; the low-frequency channel is left out, as that recommendation has it. (A choice of ours: a
     // real television with two loudspeakers would have told the console so and been sent two channels.) The
@@ -284,9 +340,9 @@ void Audio::Mix(int16_t* out, int frames) {
     }
     if (++blocks_ >= 470) {   // about every 5 s
         static const bool stats = debug::Value("audio.stats") != nullptr;
-        if (stats) std::printf("[AUDIO] waiting: television %.0f, GamePad %.0f frames (target %d); rate %.4f / %.4f; ran out %u times, GamePad realigned %u times\n",
-                               tvFill_, padPlaying_ ? padFill_ : 0.0, kTarget, tvStep, padStep, dry_, padResync_);
-        blocks_ = dry_ = padResync_ = 0;
+        if (stats) std::printf("[AUDIO] waiting: television %.0f, GamePad %.0f frames (target %d); rate %.4f / %.4f; stretched %u times, ran out %u times, GamePad realigned %u times\n",
+                               tvFill_, padPlaying_ ? padFill_ : 0.0, kTarget, tvStep, padStep, stretched_, dry_, padResync_);
+        blocks_ = dry_ = padResync_ = stretched_ = 0;
     }
 }
 

@@ -2,7 +2,10 @@
 #include "console/memory.h"
 #if defined(__aarch64__)
 #include <arm_neon.h>
+#elif defined(__x86_64__)
+#include <immintrin.h>
 #endif
+#include <cstdio>
 #include <cstring>
 
 namespace console {
@@ -31,7 +34,7 @@ static void Sha1CompressBlock(std::array<uint32_t, 5>& h, const uint32_t wIn[16]
     h[4] += e;
 }
 #else
-static void Sha1CompressBlock(std::array<uint32_t, 5>& h, const uint32_t wIn[16]) {
+static void Sha1CompressPortable(std::array<uint32_t, 5>& h, const uint32_t wIn[16]) {
     uint32_t w[80];
     for (int i = 0; i < 16; i++) w[i] = wIn[i];
     for (int i = 16; i < 80; i++) w[i] = rol32(w[i-3] ^ w[i-8] ^ w[i-14] ^ w[i-16], 1);
@@ -47,6 +50,61 @@ static void Sha1CompressBlock(std::array<uint32_t, 5>& h, const uint32_t wIn[16]
     }
     h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e;
 }
+
+#if defined(__x86_64__)
+// The same function with the host's SHA instructions (SHA-NI), where the CPU has them. Lanes hold the words
+// highest first, as the instructions want: the message words w0..w3 as (w3, w2, w1, w0), the state as (d, c, b, a).
+__attribute__((target("sha,sse4.1,ssse3")))
+static void Sha1CompressShaNi(std::array<uint32_t, 5>& h, const uint32_t wIn[16]) {
+    __m128i w[20];
+    for (int i = 0; i < 4; i++) w[i] = _mm_shuffle_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(wIn + 4 * i)), 0x1B);
+    for (int i = 4; i < 20; i++)
+        w[i] = _mm_sha1msg2_epu32(_mm_xor_si128(_mm_sha1msg1_epu32(w[i - 4], w[i - 3]), w[i - 2]), w[i - 1]);
+    const __m128i abcd0 = _mm_shuffle_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(h.data())), 0x1B);
+    const __m128i e0 = _mm_set_epi32(int(h[4]), 0, 0, 0);
+    __m128i abcd = abcd0, prev = abcd0;
+    __m128i t = _mm_add_epi32(e0, w[0]);
+    // Four rounds at a time, the round function fixed for each group of twenty (the immediate operand).
+    for (int i = 0; i < 20; i++) {
+        if (i) t = _mm_sha1nexte_epu32(prev, w[i]);
+        prev = abcd;
+        if (i < 5)       abcd = _mm_sha1rnds4_epu32(abcd, t, 0);
+        else if (i < 10) abcd = _mm_sha1rnds4_epu32(abcd, t, 1);
+        else if (i < 15) abcd = _mm_sha1rnds4_epu32(abcd, t, 2);
+        else             abcd = _mm_sha1rnds4_epu32(abcd, t, 3);
+    }
+    const __m128i e = _mm_sha1nexte_epu32(prev, e0);
+    abcd = _mm_shuffle_epi32(_mm_add_epi32(abcd, abcd0), 0x1B);
+    _mm_storeu_si128(reinterpret_cast<__m128i*>(h.data()), abcd);
+    h[4] = uint32_t(_mm_extract_epi32(e, 3));
+}
+
+// SHA-NI when the CPU has it and it agrees with the portable function on a few blocks, checked once.
+static bool UseShaNi() {
+    static const bool use = [] {
+        if (!__builtin_cpu_supports("sha") || !__builtin_cpu_supports("sse4.1")) return false;
+        uint32_t x = 0x12345678u;
+        for (int n = 0; n < 64; n++) {
+            uint32_t w[16];
+            std::array<uint32_t, 5> a{}, b{};
+            for (auto& v : w) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; v = x; }
+            for (auto& v : a) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; v = x; }
+            b = a;
+            Sha1CompressPortable(a, w);
+            Sha1CompressShaNi(b, w);
+            if (a != b) { std::printf("[SHA] the host's SHA instructions disagree with SHA-1: not used\n"); return false; }
+        }
+        return true;
+    }();
+    return use;
+}
+
+static void Sha1CompressBlock(std::array<uint32_t, 5>& h, const uint32_t wIn[16]) {
+    if (UseShaNi()) Sha1CompressShaNi(h, wIn); else Sha1CompressPortable(h, wIn);
+}
+#else
+static void Sha1CompressBlock(std::array<uint32_t, 5>& h, const uint32_t wIn[16]) { Sha1CompressPortable(h, wIn); }
+#endif
 #endif
 
 uint32_t Sha::Read32(uint32_t offset) const {

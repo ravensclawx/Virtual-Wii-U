@@ -1,4 +1,4 @@
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "console/latte/gpu/uvd.h"
 #include "console/memory.h"
 #include <cstdio>
@@ -261,7 +261,17 @@ void Uvd::DecodeH264(uint32_t msg) {
     s.Bits(frameMbsOnly, 1);
     if (!frameMbsOnly) s.Bits((spsFlags >> 1) & 1u, 1);
     s.Bits(spsFlags & 1u, 1);                              // direct_8x8_inference
-    s.Bits(0, 1); s.Bits(0, 1);                            // no cropping, no usability information
+    s.Bits(0, 1);                                          // no cropping
+    // Usability information with only the bitstream restriction: no picture is held back for reordering. The chip
+    // writes every picture to its target as it is decoded and the driver library puts them in display order;
+    // without this FFmpeg would hand them back late, in display order (host side only: the guest sees no SPS).
+    s.Bits(1, 1);                                          // vui_parameters_present_flag
+    s.Bits(0, 1); s.Bits(0, 1); s.Bits(0, 1); s.Bits(0, 1); // aspect ratio, overscan, video signal, chroma location
+    s.Bits(0, 1); s.Bits(0, 1); s.Bits(0, 1); s.Bits(0, 1); // timing, NAL HRD, VCL HRD, pic_struct
+    s.Bits(1, 1);                                          // bitstream_restriction_flag
+    s.Bits(1, 1); s.Ue(0); s.Ue(0); s.Ue(16); s.Ue(16);    // motion vectors over boundaries, no size limits, mv lengths
+    s.Ue(0);                                               // max_num_reorder_frames
+    s.Ue(b(0xF6) ? b(0xF6) : 1);                           // max_dec_frame_buffering
     std::vector<uint8_t> sps = s.Unit(0x67);
 
     bool flat = true;
@@ -284,8 +294,8 @@ void Uvd::DecodeH264(uint32_t msg) {
     std::vector<std::vector<uint8_t>> ppsList;
     for (auto& kv : pps_) ppsList.push_back(kv.second);
 
-    if (!h264_) h264_ = std::make_unique<host::H264Vt>();
-    host::H264Vt::Picture pic;
+    if (!h264_) h264_ = std::make_unique<host::H264Decoder>();
+    host::H264Decoder::Picture pic;
     const bool ok = h264_->Decode(sps_, ppsList, nals, pic);
     if (trace_ || !ok) std::printf("[UVD] picture %llu: %s (%ux%u from the decoder, %zu slice units, parameter set %u)\n",
                                    (unsigned long long)pictures_, ok ? "decoded" : "NOT decoded", pic.width, pic.height, nals.size(), ppsId);

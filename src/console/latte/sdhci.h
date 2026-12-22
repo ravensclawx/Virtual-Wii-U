@@ -11,7 +11,7 @@ class Bus;
 
 // Starbuck / Latte SDHCI Controller (eMMC MLC at 0x0D100000, SD slots at 0x0D070000 / 0x0D110000).
 // The card soldered to a controller is console::Emmc (a controller whose card has no image has none); its
-// contents are a file on the Mac (host::SectorImage). A slot can instead be given an SD card
+// contents are a file on the host (host::SectorImage). A slot can instead be given an SD card
 // (console::SdCard) that goes in and comes out while the console runs: the controller then reports the
 // card-detect switch and raises its insertion and removal interrupts.
 // Data moves by SDMA, all of a command's blocks at once, or, for a card in a slot when the host has not

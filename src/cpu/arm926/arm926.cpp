@@ -22,7 +22,10 @@ static inline int32_t sext(uint32_t v, int bits) {
     return int32_t((v ^ m) - m);
 }
 
-Arm926::Arm926(Arm926Bus& bus, const Config& config) : bus_(bus), be_(config.bigEndian), resetSctlr_(config.resetSctlr), checkAccess_(config.checkAccess), cacheType_(config.cacheType), name_(config.name) { cp15Sctlr_ = resetSctlr_; }
+Arm926::Arm926(Arm926Bus& bus, const Config& config) : bus_(bus), be_(config.bigEndian), resetSctlr_(config.resetSctlr), checkAccess_(config.checkAccess), cacheType_(config.cacheType), name_(config.name) {
+    cp15Sctlr_ = resetSctlr_;
+    UpdateSpsrPtr();
+}
 
 void Arm926::Reset(uint32_t entryPoint) {
     r.fill(0);
@@ -34,6 +37,7 @@ void Arm926::Reset(uint32_t entryPoint) {
     rUnd_.fill(0);
     spsrFiq_ = spsrSvc_ = spsrAbt_ = spsrIrq_ = spsrUnd_ = 0;
     cpsr = MODE_SVC | CPSR_I | CPSR_F;
+    UpdateSpsrPtr();
     cp15Sctlr_ = resetSctlr_;
     waiting = false; resetRequest = false;
     cp15Ttb_ = 0;
@@ -79,6 +83,7 @@ void Arm926::SetMode(uint32_t newMode) {
     }
 
     cpsr = (cpsr & ~CPSR_MODE_MASK) | newMode;
+    UpdateSpsrPtr();
 }
 
 uint32_t Arm926::GetSPSR() const {

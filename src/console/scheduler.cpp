@@ -1,4 +1,7 @@
-#include "debug/debug.h"
+#include "debug/switches.h"
+#include "host/osd.h"
+#include "host/platform.h"
+#include "host/precise_sleep.h"
 #include "gamepad/gamepad.h"
 #include "console/scheduler.h"
 #include "console/console.h"
@@ -22,7 +25,6 @@
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
-#include <mach/mach_time.h>
 #include <memory>
 #include <mutex>
 #include <pthread.h>
@@ -56,13 +58,13 @@ struct PpcWorkers {
     std::atomic<bool> stop{false};
     uint32_t seq[2] = {0, 0};
     void Loop(int k) {
-        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        host::SetThreadInteractive();
         W& me = w[k];
         uint32_t seen = 0, spins = 0;
         while (!stop.load(std::memory_order_relaxed)) {
             const uint32_t g = me.go.load(std::memory_order_acquire);
             if (g == seen) {
-                if (++spins < 20000u) { __asm__ volatile("yield"); continue; }
+                if (++spins < 20000u) { host::CpuRelax(); continue; }
                 std::unique_lock<std::mutex> lk(me.m);
                 me.sleeping.store(true);
                 me.cv.wait(lk, [&] { return stop.load() || me.go.load() != seen; });
@@ -80,11 +82,14 @@ struct PpcWorkers {
         W& me = w[k];
         if (!me.th.joinable()) me.th = std::thread([this, k] { Loop(k); });
         me.fn = fn; me.ctx = ctx;
-        me.go.store(++seq[k], std::memory_order_release);
+        // seq_cst, not release: this store and the load of `sleeping` after it pair with the worker's
+        // store of `sleeping` and its load of `go` (a Dekker handshake). With a release store x86 lets
+        // the load pass it, both sides read the old values, and the worker sleeps through the start.
+        me.go.store(++seq[k], std::memory_order_seq_cst);
         if (me.sleeping.load()) { std::lock_guard<std::mutex> lk(me.m); me.cv.notify_one(); }
     }
     void Wait() {
-        for (int k = 0; k < 2; k++) while (w[k].done.load(std::memory_order_acquire) != seq[k]) __asm__ volatile("yield");
+        for (int k = 0; k < 2; k++) while (w[k].done.load(std::memory_order_acquire) != seq[k]) host::CpuRelax();
     }
     void Stop() {
         stop.store(true);
@@ -114,13 +119,13 @@ struct ArmThread {
         return stop.load() || (!hold.load() && !hw.DeferredPending() && granted.load() > consumed.load());
     }
     void Loop() {
-        pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+        host::SetThreadInteractive();
         uint32_t spins = 0;
         while (!stop.load()) {
             if (hold.load() || hw.DeferredPending() || granted.load() <= consumed.load()) {
                 // Nothing to run. Spin briefly (grants come every few microseconds while the
                 // Espresso cores are busy), then sleep until the main loop has something.
-                if (++spins < 4000u) { __asm__ volatile("yield"); continue; }
+                if (++spins < 4000u) { host::CpuRelax(); continue; }
                 std::unique_lock<std::mutex> lk(m);
                 sleeping.store(true);
                 cv.wait(lk, [&] { return HaveWork(); });
@@ -150,7 +155,7 @@ struct ArmThread {
     void Take() {
         if (hold.load()) return;
         hold.store(true);
-        while (running.load()) __asm__ volatile("yield");
+        while (running.load()) host::CpuRelax();
         granted.store(consumed.load());
     }
     void Release() {
@@ -184,6 +189,13 @@ std::chrono::steady_clock::time_point RunProcessors(Console& board, Host& host) 
     uint64_t lastPad = gamepad::ScreenGeneration();
     uint64_t lastRefresh = 0;
     auto tLastPerf = tStart;
+    // Console time continues through a reboot, but the measurement window
+    // starts again with the new host timestamp.
+    const uint64_t initialSteps = elapsedSteps();
+    uint64_t perfTb = elapsedTb(), perfPpc = initialSteps, perfFlips = 0;
+    auto osdAt = tStart;
+    uint64_t osdTb = perfTb, osdFlips = 0;
+    double perfSecs = 0.0;
     uint32_t pollTick = 0;
     bool haveRef = false;
     uint64_t refTb = 0;
@@ -258,7 +270,13 @@ std::chrono::steady_clock::time_point RunProcessors(Console& board, Host& host) 
             const bool allPpcUserIdle = waiting.allUserIdle, allPpcAnyIdle = waiting.allAnyIdle;
             const bool allPpcWaitingForArm = waiting.allWaitingForStarbuck;
             const uint32_t minDec = waiting.minDec, busyCores = waiting.busyCores;
-            auto advanceWaitingCores = [&](uint32_t jump) { idle::AdvanceWaitingCores(ppcCores, jump); };
+            auto advanceWaitingCores = [&](uint32_t jump) {
+                idle::AdvanceWaitingCores(ppcCores, jump);
+                uint64_t maxTb = board.sharedTb.load(std::memory_order_relaxed);
+                for (uint32_t c = 0; c < 3; c++)
+                    if (!ppcCores[c]->halted && ppcCores[c]->tb > maxTb) maxTb = ppcCores[c]->tb;
+                board.sharedTb.store(maxTb, std::memory_order_release);
+            };
             // One round runs each Espresso core for kPpcQuantum instructions and Starbuck for a fifth of
             // that: 1.24 GHz against 243 MHz.
             constexpr uint32_t kPpcQuantum = 640;
@@ -283,16 +301,29 @@ std::chrono::steady_clock::time_point RunProcessors(Console& board, Host& host) 
                     bus.HW().Tick(hwTicks ? hwTicks : 1u);
                 }
             } else if (armThreaded) {
-                const uint32_t armBudget = allPpcWaitingForArm ? std::max(4096u, armQuantum) : armQuantum;
+                // Every Espresso core waits for Starbuck (a title loading: the file system and its crypto): a long
+                // slice, so that Starbuck is not stopped every few microseconds for a round of this loop. It reaches
+                // at most the cores' next decrementer (62.15625 MHz timebase, 243 MHz Starbuck: 864 / 221), and the
+                // wait for it ends as soon as Starbuck raises an interrupt for a core (its reply), which the core then
+                // takes at once; the rest of the slice runs on beside the cores, as any backlog does.
+                const uint32_t untilDec = uint32_t(std::min<uint64_t>(uint64_t(minDec) * 864u / 221u, 65536u));
+                const uint32_t armBudget = allPpcWaitingForArm ? std::max({4096u, armQuantum, untilDec}) : armQuantum;
                 if (allPpcWaitingForArm) {
-                    // Every Espresso core waits for Starbuck: hand it a long slice and wait for it, then
-                    // credit the waiting cores the time it took (as below).
+                    // Hand it the slice and wait for it, then credit the waiting cores the time it took (as below).
                     const uint64_t a0 = armThread.active.load();
                     armThread.Grant(armBudget);
-                    const uint64_t w0 = mach_absolute_time();
-                    while (armThread.Backlog() > 0 && !bus.HW().DeferredPending() && !cpu.halted) __asm__ volatile("yield");
-                    g_waitArmTicks += mach_absolute_time() - w0;
-                    g_syncTicks += mach_absolute_time() - w0; g_syncInstr += armThread.active.load() - a0; g_syncPhases++;
+                    const uint64_t w0 = host::Ticks();
+                    auto replied = [&] {
+                        for (uint32_t c = 0; c < 3; c++)
+                            if (!ppcCores[c]->halted && bus.HW().HasPpcPendingIRQ(c)) return true;
+                        return false;
+                    };
+                    for (uint32_t spin = 0; armThread.Backlog() > 0 && !bus.HW().DeferredPending() && !cpu.halted; spin++) {
+                        if ((spin & 63u) == 63u && replied()) break;
+                        host::CpuRelax();
+                    }
+                    g_waitArmTicks += host::Ticks() - w0;
+                    g_syncTicks += host::Ticks() - w0; g_syncInstr += armThread.active.load() - a0; g_syncPhases++;
                     if (bus.HW().TimeSlavedActive()) {
                         const uint32_t active = uint32_t(armThread.active.load() - a0);
                         if (active > armQuantum) {
@@ -303,9 +334,9 @@ std::chrono::steady_clock::time_point RunProcessors(Console& board, Host& host) 
                 } else if (!armIdle) {
                     armThread.Grant(armBudget);
                     if (armThread.Backlog() > kArmMaxBacklog) {
-                        const uint64_t w0 = mach_absolute_time();
-                        while (armThread.Backlog() > kArmMaxBacklog && !bus.HW().DeferredPending() && !cpu.halted) __asm__ volatile("yield");
-                        g_waitArmTicks += mach_absolute_time() - w0;
+                        const uint64_t w0 = host::Ticks();
+                        while (armThread.Backlog() > kArmMaxBacklog && !bus.HW().DeferredPending() && !cpu.halted) host::CpuRelax();
+                        g_waitArmTicks += host::Ticks() - w0;
                     }
                 }
             } else {
@@ -350,7 +381,7 @@ std::chrono::steady_clock::time_point RunProcessors(Console& board, Host& host) 
                         static uint64_t s_loadTb = 0, s_loadGpu = 0, s_loadFlips = 0, s_loadSleep = 0, s_loadArm = 0, s_loadWait = 0;
                         const double lms = std::chrono::duration<double, std::milli>(now - s_loadT).count();
                         if (lms >= 1000.0) {
-                            const uint64_t gpuBusy = bus.HW().Gpu().WorkerBusyNanos(), flips = bus.HW().Gpu().tvFlips_;
+                            const uint64_t gpuBusy = bus.HW().Gpu().WorkerBusyNanos(), flips = bus.HW().Gpu().tvFlips_ + bus.HW().WiiDisplayCopies();
                             const uint64_t waitNs = bus.HW().Gpu().CpuWaitNanos();
                             double coreBusy[3];
                             for (int k = 0; k < 3; k++) {
@@ -388,9 +419,9 @@ std::chrono::steady_clock::time_point RunProcessors(Console& board, Host& host) 
                                         (unsigned long long)(jitN - s_prevJitN), gpuW, pres, slp, ms - (armThreaded ? 0.0 : arm) - jit - gpuW - pres - slp, s_maxGap,
                                         100.0 * double(g_hitchInsns[0]) / (1243125.0 * guestMs + 1.0), 100.0 * double(g_hitchInsns[1]) / (1243125.0 * guestMs + 1.0),
                                         100.0 * double(g_hitchInsns[2]) / (1243125.0 * guestMs + 1.0),
-                                        double(g_waitArmTicks - s_prevWaitArm) * 125.0 / 3.0 / 1e6, double(armThread.active.load() - s_prevArmActive) / 1e6,
-                                        double(g_waitPpcTicks - s_prevWaitPpc) * 125.0 / 3.0 / 1e6,
-                                        (unsigned long long)(g_syncPhases - s_prevSync[2]), double(g_syncTicks - s_prevSync[0]) * 125.0 / 3.0 / 1e6,
+                                        double(g_waitArmTicks - s_prevWaitArm) * host::NanosPerTick() / 1e6, double(armThread.active.load() - s_prevArmActive) / 1e6,
+                                        double(g_waitPpcTicks - s_prevWaitPpc) * host::NanosPerTick() / 1e6,
+                                        (unsigned long long)(g_syncPhases - s_prevSync[2]), double(g_syncTicks - s_prevSync[0]) * host::NanosPerTick() / 1e6,
                                         double(g_syncInstr - s_prevSync[1]) / 243000.0);
                         }
                         // Count at SD1, without collecting endpoints or payloads.
@@ -442,7 +473,7 @@ std::chrono::steady_clock::time_point RunProcessors(Console& board, Host& host) 
                             if (guestUs > realTsfUs + kLeadUs + 500.0) {
                                 auto slT0 = now;
                                 const double sleepSec = std::min((guestUs - (realTsfUs + kLeadUs) - 200.0) * 1e-6, 0.01);
-                                if (sleepSec > 0.0) std::this_thread::sleep_for(std::chrono::duration<double>(sleepSec));
+                                host::PreciseSleep(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(sleepSec)));
                                 now = std::chrono::steady_clock::now();
                                 g_hitchSleepNs += uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(now - slT0).count());
                             } else if (realTsfUs > guestUs + 50000.0) {
@@ -473,6 +504,9 @@ std::chrono::steady_clock::time_point RunProcessors(Console& board, Host& host) 
                                 refWall += std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(wall - guest - 0.1));
                             }
                         }
+                    } else {
+                        if (haveTsfRef) { haveTsfRef = false; host::radio::UsbAirBridge::Instance().ClearGuestTsfOffset(); }
+                        haveRef = false;
                     }
                 }
                 {
@@ -482,8 +516,8 @@ std::chrono::steady_clock::time_point RunProcessors(Console& board, Host& host) 
                         if (frontEnd()) break;
                     }
                 }
-                // Sample scanout on Latte's vertical refresh, independent of the Mac's frame rate.
-                const auto refresh = bus.HW().Gpu().DisplayRefreshes();
+                // Sample scanout on Latte's vertical refresh, independent of the host's frame rate.
+                const auto refresh = bus.CompatWindow() ? bus.HW().WiiRefreshes() : bus.HW().Gpu().DisplayRefreshes();
                 if (refresh != lastRefresh) {
                     lastRefresh = refresh;
                     const auto t0 = std::chrono::steady_clock::now();
@@ -508,25 +542,32 @@ std::chrono::steady_clock::time_point RunProcessors(Console& board, Host& host) 
                     armThread.Take(); // released again at the next round
                     ::host::WriteStateDump(board.config.root + "/statedump", bus, cpu, ppcCores, std::chrono::duration<double>(now - tStart).count());
                 }
+                // The on-screen display's figures, once a second (the same sums as the [PERF] line's).
+                if (now - osdAt >= std::chrono::seconds(1)) {
+                    const double dt = std::chrono::duration<double>(now - osdAt).count();
+                    const uint64_t tb = elapsedTb(), flips = bus.HW().Gpu().tvFlips_ + bus.HW().WiiDisplayCopies();
+                    ::host::osd::speedPercent.store(uint32_t(std::lround(100.0 * double(tb - osdTb) / 62156250.0 / dt)), std::memory_order_relaxed);
+                    ::host::osd::fpsTenths.store(uint32_t(std::lround(10.0 * double(flips - osdFlips) / dt)), std::memory_order_relaxed);
+                    ::host::osd::perfSerial.fetch_add(1, std::memory_order_relaxed);
+                    osdAt = now; osdTb = tb; osdFlips = flips;
+                }
                 if (std::chrono::duration_cast<std::chrono::seconds>(now - tLastPerf).count() >= 5) {
                     tLastPerf = now;
                     double secs = std::chrono::duration<double>(now - tStart).count();
                     uint64_t totalPpc = elapsedSteps();
                     uint64_t totalArm = cpu.instrCount - cpu.idleSkipped;
                     // Guest speed: Espresso timebase ticks (62.156 MHz on hardware) per host second.
-                    static uint64_t s_perfTb = 0, s_perfPpc = 0;
-                    static double s_perfSecs = 0.0;
-                    double dt = secs - s_perfSecs;
-                    double speedPct = dt > 0 ? 100.0 * double(elapsedTb() - s_perfTb) / 62156250.0 / dt : 0.0;
-                    double mipsNow = dt > 0 ? double(totalPpc - s_perfPpc) / 1e6 / dt : 0.0;
-                    s_perfTb = elapsedTb(); s_perfPpc = totalPpc; s_perfSecs = secs;
-                    static uint64_t s_perfFlips = 0;
-                    const uint64_t flipsNow = bus.HW().Gpu().tvFlips_;
-                    const double fps = dt > 0 ? double(flipsNow - s_perfFlips) / dt : 0.0; // frames handed to the TV per host second
-                    s_perfFlips = flipsNow;
+                    double dt = secs - perfSecs;
+                    double speedPct = dt > 0 ? 100.0 * double(elapsedTb() - perfTb) / 62156250.0 / dt : 0.0;
+                    double mipsNow = dt > 0 ? double(totalPpc - perfPpc) / 1e6 / dt : 0.0;
+                    perfTb = elapsedTb(); perfPpc = totalPpc; perfSecs = secs;
+                    const uint64_t flipsNow = bus.HW().Gpu().tvFlips_ + bus.HW().WiiDisplayCopies();
+                    const double fps = dt > 0 ? double(flipsNow - perfFlips) / dt : 0.0; // frames handed to the TV per host second
+                    perfFlips = flipsNow;
                     std::printf("[PERF %.1fs] speed %.0f%% of real Wii U time | %.1f fps | PPC %.1f MIPS now (%.1f avg) | ARM %.1f MIPS | PCs: A=%08x P0=%08x P1=%08x P2=%08x\n",
-                                secs, speedPct, fps, mipsNow, double(totalPpc) / 1e6 / secs, double(totalArm) / 1e6 / secs,
+                                secs, speedPct, fps, mipsNow, double(totalPpc - initialSteps) / 1e6 / secs, double(totalArm) / 1e6 / secs,
                                 cpu.r[15], ppc0.pc, ppc1.pc, ppc2.pc);
+                    std::fflush(stdout);   // Windows buffers a redirected stdout fully: the log keeps up every 5 s
                     static const bool s_jitStats = debug::Value("jit.stats") != nullptr;
                     if (s_jitStats) { espresso::jit::PrintStats(); console::armjit::PrintStats(); }
                     std::fflush(stdout);
@@ -576,17 +617,46 @@ std::chrono::steady_clock::time_point RunProcessors(Console& board, Host& host) 
                 ppcWorkers->Start(0, call, &runSlice);
                 ppcWorkers->Start(1, call, &runSlice);
                 runSlice(1);
-                const uint64_t w0 = mach_absolute_time();
+                const uint64_t w0 = host::Ticks();
                 ppcWorkers->Wait();
-                g_waitPpcTicks += mach_absolute_time() - w0;
+                g_waitPpcTicks += host::Ticks() - w0;
             } else {
                 for (uint32_t c = 0; c < 3; c++) runSlice(c);
+            }
+            // Real Espresso hardware clocks all three cores' timebase registers from one shared
+            // 62.15625 MHz TBCLK. Keep their timebases lockstep-synchronized across rounds so
+            // cross-core timestamps never drift apart or invert from per-core JIT block overshoot.
+            {
+                bool anyWritten = false;
+                uint64_t maxTb = board.sharedTb.load(std::memory_order_relaxed);
+                uint64_t minTb = ~0ull;
+                for (uint32_t c = 0; c < 3; c++) {
+                    if (ppcCores[c]->halted) continue;
+                    if (ppcCores[c]->tbWritten) { anyWritten = true; ppcCores[c]->tbWritten = false; }
+                    if (ppcCores[c]->tb > maxTb) maxTb = ppcCores[c]->tb;
+                    if (ppcCores[c]->tb < minTb) minTb = ppcCores[c]->tb;
+                }
+                if (anyWritten) {
+                    if (minTb != ~0ull) board.sharedTb.store(minTb, std::memory_order_release);
+                } else {
+                    for (uint32_t c = 0; c < 3; c++) {
+                        auto* core = ppcCores[c];
+                        if (!core->halted && core->tb < maxTb) core->AdvanceTicks(maxTb - core->tb);
+                    }
+                    board.sharedTb.store(maxTb, std::memory_order_release);
+                }
             }
             // Translator work that had to wait until no core is running.
             if (__builtin_expect(espresso::jit::BarrierPending(), 0)) espresso::jit::Barrier();
             continue;
         }
         // The main processor is still in reset: Starbuck alone.
+        // While Espresso is held in reset (e.g. Wii U -> vWii transition), FastForwardToAlarm
+        // advances LT_TIMER and DRH without advancing Espresso's timebase. Drop the timebase/TSF
+        // pacing anchor so live USB Wi-Fi TSF stays exact during reset and re-anchors cleanly
+        // when Espresso wakes up.
+        if (haveTsfRef) { haveTsfRef = false; host::radio::UsbAirBridge::Instance().ClearGuestTsfOffset(); }
+        haveRef = false;
         armThread.Take();
         cpu.RunQuantum(2048u);
         if (__builtin_expect((++pollTick & 0x3FFu) == 0, 0)) {
@@ -605,13 +675,13 @@ std::chrono::steady_clock::time_point RunProcessors(Console& board, Host& host) 
     return tStart;
 }
 
-void FinishRun(Console& board, std::chrono::steady_clock::time_point tStart) {
+void FinishRun(Console& board, std::chrono::steady_clock::time_point tStart, uint64_t initialSteps) {
     Starbuck& cpu = board.starbuck;
     auto elapsedSteps = [&] { return board.ElapsedSteps(); };
     prof::Finish();
     {
         const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count();
-        std::printf("[PERF] %.2fs | PPC: %.1f MIPS | ARM: %.1f MIPS\n", secs, secs > 0.0 ? double(elapsedSteps()) / 1e6 / secs : 0.0,
+        std::printf("[PERF] %.2fs | PPC: %.1f MIPS | ARM: %.1f MIPS\n", secs, secs > 0.0 ? double(elapsedSteps() - initialSteps) / 1e6 / secs : 0.0,
                     secs > 0.0 ? double(cpu.instrCount - cpu.idleSkipped) / 1e6 / secs : 0.0);
     }
 }

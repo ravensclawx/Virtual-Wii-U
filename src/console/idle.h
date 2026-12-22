@@ -1,4 +1,4 @@
-// STAND-IN: recognises Cafe OS's idle kernel call
+// STAND-IN (PHILOSOPHY.md rule 6, 'Waiting without running'): recognises Cafe OS's idle kernel call
 // (sc r0=0x2C00) and IOSU's idle loop instruction sequence across OS versions, and moves time to the
 // next event instead of spinning. To be replaced by detection that does not know the guest's code.
 //

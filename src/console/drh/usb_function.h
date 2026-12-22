@@ -64,6 +64,16 @@ struct DrhUsbf {
     uint32_t pc = 0;                         // for trace lines
 
     bool PullUp() const { return (control & 4u) && !(control & 8u); }
+    // Bitmask of endpoints that can immediately answer a host IN token (ready packet, DMA, or stall).
+    uint32_t InActiveMask() const {
+        uint32_t m = 0;
+        for (int n = 0; n < kEps; n++) {
+            const Ep& e = ep[n];
+            if (e.stalled || ((n == 0 || (e.r[0] & 1u)) && (e.outReady || (n && DmaOn(n, false)))))
+                m |= 1u << n;
+        }
+        return m;
+    }
     uint32_t EpSummary() const { uint32_t m = 0; for (int n = 0; n < kEps; n++) if (ep[n].events & ep[n].enable) m |= 1u << n; return m; }
     bool Line27() const { return (busEvents & busEnable) || (EpSummary() & epEnable); }
     bool Line26() const { return (sysStatus & sysEnable) != 0; }

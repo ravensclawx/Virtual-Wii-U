@@ -3,6 +3,7 @@
 // where host time went when the console fell behind).
 #pragma once
 #include <chrono>
+#include <cstdint>
 
 namespace console {
 
@@ -13,6 +14,6 @@ class Host;
 // Returns when it started.
 std::chrono::steady_clock::time_point RunProcessors(Console& board, Host& host);
 // After power-off: ends the sampling profiler (prof) and prints the run's totals.
-void FinishRun(Console& board, std::chrono::steady_clock::time_point started);
+void FinishRun(Console& board, std::chrono::steady_clock::time_point started, uint64_t initialSteps);
 
 }

@@ -1,5 +1,5 @@
 #include "console/smc.h"
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include <atomic>
 #include <cstdio>
 

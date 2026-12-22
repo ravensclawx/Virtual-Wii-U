@@ -1,7 +1,8 @@
-// STAND-IN: recognises the idle loop of one version of Cafe OS by
+// STAND-IN (PHILOSOPHY.md rule 6, 'Waiting without running'): recognises the idle loop of one version of Cafe OS by
 // address and moves time to the next event instead of running it. To be replaced by detection that does not know
 // the guest's code.
 #include "console/idle.h"
+#include "console/memory.h"
 #include "console/latte/latte.h"
 #include "console/latte/starbuck.h"
 #include "cpu/powerpc/cpu.h"
@@ -71,8 +72,30 @@ Round Survey(espresso::EspressoCore* const* ppcCores, Latte& hw, bool armIdle) {
     return { allPpcUserIdle, allPpcAnyIdle, allPpcWaitingForArm, minDec, busyCores };
 }
 
+// A three-instruction RAM poll, lwz / cmpwi 0 / beq -8. Recheck
+// every slice. No OS addresses, MMIO reads, or speculative exceptions.
+static bool PollsZero(espresso::EspressoCore& core) {
+    auto& bus = core.GetBus();
+    if (!bus.CompatWindow() || !(core.msr & espresso::MSR_EE) ||
+        (core.cr >> 28) != (2u | (core.xer >> 31)) || (core.pc & 4095) > 4084) return false;
+    auto ram = [&](uint32_t ea, bool code, uint32_t& pa) {
+        const bool old = core.probeOnly;
+        core.probeOnly = true;
+        const bool ok = core.Translate(ea, code, false, pa);
+        core.probeOnly = old;
+        return ok && pa < Bus::MEM1_SIZE && !(pa & 3) && bus.GetPhysPtr(pa, code ? 12 : 4);
+    };
+    uint32_t pc, data;
+    if (!ram(core.pc, true, pc) || bus.Read32(pc+8) != 0x4182FFF8) return false;
+    const unsigned load = bus.Read32(pc), dst = (load >> 21) & 31, base = (load >> 16) & 31;
+    if ((load >> 26) != 32 || !base || base == dst || core.gpr[dst] ||
+        bus.Read32(pc+4) != (0x2C000000u | (dst << 16))) return false;
+    return ram(core.gpr[base] + int16_t(load), false, data) && !bus.Read32(data);
+}
+
 bool CoreWaits(espresso::EspressoCore* core, Latte& hw, uint32_t c) {
-    return InUserIdle(core, core->pc) && !core->decPending && !core->iciPending && !hw.HasPpcPendingIRQ(c);
+    return (InUserIdle(core, core->pc) || PollsZero(*core)) && !core->decPending &&
+           !core->iciPending && !hw.HasPpcPendingIRQ(c);
 }
 
 void AdvanceWaitingCores(espresso::EspressoCore* const* ppcCores, uint32_t jump) {

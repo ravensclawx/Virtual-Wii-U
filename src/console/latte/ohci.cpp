@@ -75,6 +75,17 @@ void Ohci::Attach(int port, UsbDevice* dev) {
     intStatus_ |= INT_RHSC;
 }
 
+void Ohci::HardwareReset() {
+    for (auto& port : port_) port = 0;
+    Reset();
+    control_ = 0;
+    tickAccum_ = 0;
+    rhA_ = kPowerGoodUnits << 24;
+    rhB_ = rhStatus_ = 0;
+    littleEndian_ = true;
+    endianKnown_ = false;
+}
+
 void Ohci::Reset() {
     control_ = HCFS_SUSPEND; // a software reset leaves the controller suspended
     cmdStatus_ = 0; intStatus_ = 0; intEnable_ = 0; hcca_ = 0;

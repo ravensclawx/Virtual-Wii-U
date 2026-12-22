@@ -1,11 +1,48 @@
 // See nfc.h.
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "gamepad/nfc.h"
+#include "host/storage/atomic_file.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 
 namespace gamepad {
+
+std::shared_ptr<TagImage> TagImage::Load(const char* path, std::string& error) {
+    auto image = std::make_shared<TagImage>();
+    auto& tag = image->pages;
+    if (!strcmp(path, "blank") || !strcmp(path, "test")) {
+        static const uint8_t head[16] = { 0x04, 0x11, 0x22, 0xbf, 0x33, 0x44, 0x55, 0x66, 0x44, 0x48, 0x00, 0x00, 0xe1, 0x10, 0x3e, 0x00 };
+        memcpy(tag, head, 16); tag[0x208 + 3] = 0xbd; tag[0x20c + 3] = 0xff;   /* lock bytes; no page is protected */
+        if (path[0] == 't') {            /* "test": the capability bytes the firmware's amiibo check wants (it reports "CC mismatch"
+                                            for the blank tag's), pages 4 and up protected, no content: for exercising the read path */
+            static const uint8_t cc[4] = { 0xf1, 0x10, 0xff, 0xee }; memcpy(tag + 12, cc, 4);
+            tag[0x20c + 3] = 0x04; tag[536] = tag[537] = 0x80;
+        }
+        return image;
+    }
+
+    namespace fs = std::filesystem;
+    image->overlay = std::string(path) + ".written";
+    std::error_code ec;
+    const bool saved = fs::exists(host::Utf8Path(image->overlay), ec);
+    std::ifstream in(host::Utf8Path(saved ? image->overlay : path), std::ios::binary | std::ios::ate);
+    if (ec || !in) {
+        error = "The amiibo file could not be opened. Check that it is still available and readable.";
+        return {};
+    }
+    const auto size = in.tellg();
+    if (saved ? size != 540 : (size < 520 || size > 540 || size % 4 != 0)) {
+        error = saved ? "The .written file is incomplete. Move it aside to use the original dump."
+                      : "Choose a raw NTAG215 dump with 520 to 540 bytes in complete four-byte pages.";
+        return {};
+    }
+    if (!in.seekg(0).read(reinterpret_cast<char*>(tag), size)) {
+        error = "The amiibo file could not be read completely.";
+        return {};
+    }
+    return image;
+}
 
 struct Nfc::Impl {
     Services& soc;
@@ -71,8 +108,9 @@ struct Nfc::Impl {
        notification's fields, one credit per data packet, a status byte after data from the tag, the tag's answers
        (READ 16 bytes, FAST_READ, GET_VERSION, PWD_AUTH answering the two PACK bytes, WRITE answering 0x0a).
        Each stays only if the firmware is seen to accept it. */
-    uint8_t tag[540] = {}; char tag_path[1024] = {};
+    std::shared_ptr<TagImage> image;
     void Activate(void) {
+        const auto& tag = image->pages;
         uint8_t p[40]; int n = 0;
         p[n++] = 0x01; p[n++] = 0x01; p[n++] = 0x02; p[n++] = 0x00;      /* discovery id, frame interface, Type 2, NFC-A poll */
         p[n++] = 0xff; p[n++] = 0x01;                                    /* largest data payload, one credit */
@@ -84,33 +122,13 @@ struct Nfc::Impl {
         Nci(0x61, 0x05, p, n);
         discovering = false; active = true;
     }
-    void TagSave(void) {
-        char p[1100]; snprintf(p, sizeof p, "%s.written", tag_path);
-        FILE *f = fopen(p, "wb"); if (f) { fwrite(tag, 1, sizeof tag, f); fclose(f); }
-    }
-    /* Tag("file") puts a tag on the reader, Tag(NULL) takes it away. Writes go to "file.written", which is
-       read in place of the file when it exists: the dump itself is never changed. "blank" is an empty tag, "test" an
-       empty tag with an amiibo's capability bytes. */
-    void Tag(const char *path) {
-        if (!path) { tag_on = false; if (lg > 0) fprintf(stderr, "[nfc] tag taken away\n"); return; }
-        memset(tag, 0, sizeof tag);
-        if (!strcmp(path, "blank") || !strcmp(path, "test")) {
-            static const uint8_t head[16] = { 0x04, 0x11, 0x22, 0xbf, 0x33, 0x44, 0x55, 0x66, 0x44, 0x48, 0x00, 0x00, 0xe1, 0x10, 0x3e, 0x00 };
-            memcpy(tag, head, 16); tag[0x208 + 3] = 0xbd; tag[0x20c + 3] = 0xff;   /* lock bytes; no page is protected */
-            if (path[0] == 't') {            /* "test": the capability bytes the firmware's amiibo check wants (it reports "CC mismatch"
-                                                for the blank tag's), pages 4 and up protected, no content: for exercising the read path */
-                static const uint8_t cc[4] = { 0xf1, 0x10, 0xff, 0xee }; memcpy(tag + 12, cc, 4);
-                tag[0x20c + 3] = 0x04; tag[536] = tag[537] = 0x80;
-            }
-            tag_path[0] = 0;
-        } else {
-            char p[1100]; snprintf(tag_path, sizeof tag_path, "%s", path); snprintf(p, sizeof p, "%s.written", path);
-            FILE *f = fopen(p, "rb"); if (!f) f = fopen(path, "rb");
-            if (!f) { fprintf(stderr, "[nfc] cannot read %s\n", path); return; }
-            size_t got = fread(tag, 1, sizeof tag, f); fclose(f);
-            if (got < 520) { fprintf(stderr, "[nfc] %s: %zu bytes, a Type 2 tag dump of 520 to 540 bytes is expected\n", path, got); return; }
+    void Tag(std::shared_ptr<TagImage> next) {
+        image = std::move(next);
+        tag_on = bool(image);
+        if (!tag_on) {
+            if (lg > 0) fprintf(stderr, "[nfc] tag taken away\n");
+            return;
         }
-        tag_on = true;
         if (lg < 0) lg = debug::Value("pad.nfc") != NULL;
         if (lg) fprintf(stderr, "[nfc] tag on the reader\n");
         if (discovering) Activate();
@@ -120,6 +138,7 @@ struct Nfc::Impl {
         uint8_t r[300] = { 0x10, 0x00, 0x00, 0 }; int k = -1;
         Nci(0x60, 0x06, credit, sizeof credit);
         if (!active || !tag_on || n < 1) { const uint8_t e[] = { 0xb2, 0x00 }; Nci(0x60, 0x08, e, sizeof e); return; }   /* nothing answers: timeout */
+        auto& tag = image->pages;
         uint8_t *o = r + 4;
         switch (d[0]) {
         case 0x30: if (n >= 2) { for (k = 0; k < 16; k++) o[k] = tag[((unsigned)d[1] * 4 + k) % sizeof tag]; } break;
@@ -127,7 +146,23 @@ struct Nfc::Impl {
         case 0x60: { static const uint8_t v[] = { 0x00, 0x04, 0x04, 0x02, 0x01, 0x00, 0x11, 0x03 }; memcpy(o, v, k = sizeof v); break; }
         case 0x1b: o[0] = tag[536] | tag[537] ? tag[536] : 0x80; o[1] = tag[536] | tag[537] ? tag[537] : 0x80; k = 2; break;
         case 0x3c: memset(o, 0, k = 32); break;
-        case 0xa2: if (n >= 6 && d[1] < 135) { memcpy(tag + d[1] * 4, d + 2, 4); if (tag_path[0]) TagSave(); o[0] = 0x0a; k = 1; } break;
+        case 0xa2:
+            if (n == 6 && d[1] >= 2 && d[1] < 135) {
+                auto* page = tag + d[1] * 4;
+                uint8_t old[4];
+                memcpy(old, page, 4);
+                memcpy(page, d + 2, 4);
+                if (!image->overlay.empty() && !host::WriteAtomic(image->overlay, [&](std::ofstream& out) {
+                    out.write(reinterpret_cast<const char*>(tag), sizeof tag);
+                })) {
+                    memcpy(page, old, 4);
+                    std::fprintf(stderr, "[nfc] Failed to save the tag. Previous page retained.\n");
+                    break;
+                }
+                o[0] = 0x0a;
+                k = 1;
+            }
+            break;
         case 0x50: return;                                /* halt: no answer */
         }
         if (k < 0) { const uint8_t e[] = { 0xb2, 0x00 }; Nci(0x60, 0x08, e, sizeof e); return; }
@@ -138,7 +173,7 @@ struct Nfc::Impl {
     void ChipSelect(bool selected) {
         if (lg < 0) lg = debug::Value("pad.nfc") != NULL;
         if (selected) { ntx = 0; rd_pos = -1; return; }
-        if (ntx >= 4 && tx[0] == 0x01) {
+        if (ntx >= 4 && ntx <= int(sizeof tx) && tx[0] == 0x01) {
             int n = tx[2] << 8 | tx[3];
             if (n > ntx - 4) n = ntx - 4;
             Command(tx + 4, n);
@@ -161,6 +196,6 @@ void Nfc::Select(bool active) { impl_->ChipSelect(active); }
 void Nfc::Send(uint8_t byte) { impl_->Send(byte); }
 uint8_t Nfc::Receive() { return impl_->Receive(); }
 bool Nfc::InterruptLow() const { return impl_->InterruptLow(); }
-void Nfc::Tag(const char* path) { impl_->Tag(path); }
+void Nfc::Tag(std::shared_ptr<TagImage> image) { impl_->Tag(std::move(image)); }
 
 } // namespace gamepad

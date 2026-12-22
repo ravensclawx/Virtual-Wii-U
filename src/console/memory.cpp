@@ -55,14 +55,27 @@ bool Bus::LoadMLC(const std::string& mlcPath) {
 }
 
 uint8_t* Bus::GetPhysPtr(uint32_t paddr, uint32_t size) {
-    if (paddr < MEM1_SIZE && paddr + size <= MEM1_SIZE)
+    if (paddr < MEM1_SIZE && size <= MEM1_SIZE - paddr) {
+        // STAND-IN for the compatibility memory controller. C2WBoot stages the upper
+        // eight MiB of Wii MEM1 in the last bank of Latte MEM1 before switching buses.
+        if (compatWindow_) {
+            if (paddr < 0x01000000u && size > 0x01000000u - paddr) return nullptr;
+            if (paddr >= 0x01000000u && paddr < 0x01800000u) {
+                if (size > 0x01800000u - paddr) return nullptr;
+                paddr += 0x00800000u;
+            }
+        }
         return mem1_.data() + paddr;
+    }
     if (paddr >= MEM0_BASE && paddr < MEM0_BASE + MEM0_SIZE && (paddr - MEM0_BASE) + size <= MEM0_SIZE)
         return mem0_.data() + (paddr - MEM0_BASE);
     if (paddr >= MEM2_BASE && paddr < MEM2_BASE + MEM2_SIZE && (paddr - MEM2_BASE) + size <= MEM2_SIZE)
         return mem2_.data() + (paddr - MEM2_BASE);
     if (paddr >= SRAM0_BASE && paddr < SRAM0_BASE + SRAM0_SIZE && (paddr - SRAM0_BASE) + size <= SRAM0_SIZE)
         return sram0_.data() + (paddr - SRAM0_BASE);
+    // Wii IOS uses the remaining 32 KiB of Starlet SRAM for data below its high vectors.
+    if (compatWindow_ && paddr >= 0xFFFE0000u && paddr < 0xFFFE8000u && size <= 0xFFFE8000u - paddr)
+        return sram0_.data() + 0x10000u + (paddr - 0xFFFE0000u);
     if (paddr >= SRAM_HI_BASE && (paddr - SRAM_HI_BASE) + size <= SRAM_HI_SIZE)
         return sram0_.data() + (paddr - SRAM_HI_BASE);
     if (paddr >= SRAM_EFF_BASE && paddr < SRAM_EFF_BASE + SRAM_EFF_SIZE && (paddr - SRAM_EFF_BASE) + size <= SRAM_EFF_SIZE)
@@ -131,6 +144,10 @@ uint32_t Bus::Read32(uint32_t paddr) {
 }
 
 void Bus::Write8(uint32_t paddr, uint8_t val) {
+    if (compatWindow_ && (paddr & ~31u) == 0x0C008000u) {
+        hw_->WiiGather(1, val);
+        return;
+    }
     if (paddr >= 0x0C2A0000u && paddr < 0x0C300000u) {
         hw_->WriteGather((paddr - 0x0C2A0000u) >> 17, 1, val);
         return;
@@ -151,6 +168,15 @@ void Bus::Write8(uint32_t paddr, uint8_t val) {
 }
 
 void Bus::Write16(uint32_t paddr, uint16_t val) {
+    if (compatWindow_ && (paddr & ~31u) == 0x0C008000u) {
+        hw_->WiiGather(2, val);
+        return;
+    }
+    // A split write starts ARAM DMA only on the low half of the count.
+    if (compatWindow_ && paddr == 0x0C005028u) {
+        hw_->SetAramCountHigh(val);
+        return;
+    }
     if (paddr >= 0x0C2A0000u && paddr < 0x0C300000u) {
         hw_->WriteGather((paddr - 0x0C2A0000u) >> 17, 2, val);
         return;
@@ -173,6 +199,10 @@ void Bus::Write16(uint32_t paddr, uint16_t val) {
 }
 
 void Bus::Write32(uint32_t paddr, uint32_t val) {
+    if (compatWindow_ && (paddr & ~31u) == 0x0C008000u) {
+        hw_->WiiGather(4, val);
+        return;
+    }
     if (paddr >= 0x0C2A0000u && paddr < 0x0C300000u) {
         hw_->WriteGather((paddr - 0x0C2A0000u) >> 17, 4, val);
         return;
@@ -194,7 +224,15 @@ uint8_t* Bus::GetPpcKernelSramPtr(uint32_t offset, uint32_t size) {
     return nullptr;
 }
 
+// The Wii data BAT maps Broadway's 16 KiB locked cache at 0xE0000000.
+// CPU loads, stores and locked-cache DMA must see the same backing bytes.
+static uint32_t CacheAlias(uint32_t pa, bool compat) {
+    return compat && (pa & 0xFFFFC000u) == 0xE0000000u ?
+        0xFFC00000u + (pa & 0x3FFFu) : pa;
+}
+
 uint8_t* Bus::GetPpcPhysPtr(uint32_t paddr, uint32_t size) {
+    paddr = CacheAlias(paddr, compatWindow_);
     if (paddr >= 0xFFE00000u) {
         uint32_t off = paddr - 0xFFE00000u;
         if (off + size <= 0x120000u) return mem0_.data() + off;
@@ -209,6 +247,7 @@ uint8_t* Bus::GetPpcPhysPtr(uint32_t paddr, uint32_t size) {
 }
 
 uint8_t Bus::PpcRead8(uint32_t paddr) {
+    paddr = CacheAlias(paddr, compatWindow_);
     if (paddr >= 0xFFE00000u) {
         uint32_t off = paddr - 0xFFE00000u;
         return (off < 0x120000u) ? mem0_[off] : ppcKernelSram_[off];
@@ -218,6 +257,7 @@ uint8_t Bus::PpcRead8(uint32_t paddr) {
 }
 
 uint16_t Bus::PpcRead16(uint32_t paddr) {
+    paddr = CacheAlias(paddr, compatWindow_);
     if (paddr >= 0xFFE00000u && paddr <= 0xFFFFFFFEu) {
         uint32_t off = paddr - 0xFFE00000u;
         return be16(((off + 2 <= 0x120000u) ? mem0_.data() : ppcKernelSram_.data()) + off);
@@ -230,6 +270,7 @@ uint16_t Bus::PpcRead16(uint32_t paddr) {
 }
 
 uint32_t Bus::PpcRead32(uint32_t paddr) {
+    paddr = CacheAlias(paddr, compatWindow_);
     if (paddr >= 0xFFE00000u && paddr <= 0xFFFFFFFCu) {
         uint32_t off = paddr - 0xFFE00000u;
         return be32(((off + 4 <= 0x120000u) ? mem0_.data() : ppcKernelSram_.data()) + off);
@@ -242,6 +283,7 @@ uint32_t Bus::PpcRead32(uint32_t paddr) {
 }
 
 void Bus::PpcWrite8(uint32_t paddr, uint8_t val) {
+    paddr = CacheAlias(paddr, compatWindow_);
     InvalidatePpcReservations(paddr);
     if (paddr >= 0xFFE00000u) {
         uint32_t off = paddr - 0xFFE00000u;
@@ -253,6 +295,7 @@ void Bus::PpcWrite8(uint32_t paddr, uint8_t val) {
 }
 
 void Bus::PpcWrite16(uint32_t paddr, uint16_t val) {
+    paddr = CacheAlias(paddr, compatWindow_);
     InvalidatePpcReservations(paddr);
     if (paddr >= 0xFFE00000u && paddr <= 0xFFFFFFFEu) {
         uint32_t off = paddr - 0xFFE00000u;
@@ -267,6 +310,7 @@ void Bus::PpcWrite16(uint32_t paddr, uint16_t val) {
 }
 
 void Bus::PpcWrite32(uint32_t paddr, uint32_t val) {
+    paddr = CacheAlias(paddr, compatWindow_);
     InvalidatePpcReservations(paddr);
     if (paddr >= 0xFFE00000u && paddr <= 0xFFFFFFFCu) {
         uint32_t off = paddr - 0xFFE00000u;

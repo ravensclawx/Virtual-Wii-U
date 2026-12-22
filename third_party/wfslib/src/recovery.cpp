@@ -8,6 +8,7 @@
 #include "recovery.h"
 
 #include <array>
+#include <cstring>
 
 #include "area.h"
 #include "blocks_device.h"

@@ -10,7 +10,7 @@
 // The screen driver chip at 0x39 (Renesas R69208) is modelled by its commands: display on and off, the
 // backlight, the answer the firmware checks (i2c.cpp; pad.panel=panasonic gives the other panel the firmware
 // knows, as a plain store that is always lit). The other chips are kept here as plain register stores that
-// answer their identity (ASSUMPTIONS): the camera at 0x21 (OmniVision OV7740) and the sound codec at 0x18 (TI
+// answer their identity (ASSUMPTIONS, PHILOSOPHY.md rule 6): the camera at 0x21 (OmniVision OV7740) and the sound codec at 0x18 (TI
 // TLV320AIC3012, paged), whose volume and mute registers the sound output reads.
 #include "gamepad/services.h"
 #include <cstdint>

@@ -1,5 +1,6 @@
 // The GamePad host chip's video input and encoder. See video.h for what is known and from where.
-#include "debug/debug.h"
+#include "debug/switches.h"
+#include "host/platform.h"
 #include "console/drh/video.h"
 #include "host/radio/usb_air_bridge.h"
 #include "host/video/h264_encoder.h"
@@ -71,8 +72,8 @@ struct DrhVideo::AsyncEncoder {
 
     explicit AsyncEncoder(DrhVideo& o) : owner(o) {
         th = std::thread([this] {
-            pthread_setname_np(owner.w == kW ? "DRH-Enc" : "Cam-Enc");
-            pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+            host::SetThreadName(owner.w == kW ? "DRH-Enc" : "Cam-Enc");
+            host::SetThreadInteractive();
             std::unique_lock<std::mutex> lk(mu);
             for (;;) {
                 cv.wait(lk, [&] { return stop || busy; });

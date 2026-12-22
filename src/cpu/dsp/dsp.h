@@ -29,7 +29,7 @@ public:
     void Reset();
     // Starts a task the way the boot ROM does after the 80F3xxxx mail sequence.
     void StartTask(const uint8_t* iram, uint32_t iramBytes, uint32_t iramAddr,
-                   const uint8_t* dram, uint32_t dramBytes, uint32_t dramAddr, uint16_t startPc);
+                   const uint8_t* dram, uint32_t dramBytes, uint32_t dramAddr, uint16_t startPc, bool wiiMode = false);
     bool Running() const { return running_.load(std::memory_order_acquire); }
     // Working on something (not stopped, not just polling a mailbox).
     bool Busy() const { return running_.load(std::memory_order_relaxed) && working_.load(std::memory_order_relaxed) && !halted_; }
@@ -56,11 +56,19 @@ public:
     uint32_t frameBytes[2] = { 4, 4 };
     std::function<void(int channel)> audioBlockDone; // a block finished: the CPU's audio interrupt
     uint16_t& Hw(uint8_t reg) { return hw_[reg]; }
+    // Reset an audio DMA channel's remaining byte counter immediately when disabled so fast
+    // stop->start sequences within one 3 ms period start cleanly aligned to the new block length.
+    void SetAudioControl(int ch, uint16_t val) {
+        Guard g(*this);
+        hw_[ch == 0 ? 0xBDu : 0xC8u] = val;
+        if (!(val & 0x8000u)) aout_[ch].remain = 0;
+    }
+    uint16_t AudioBytesLeft(int ch) const { return uint16_t((aout_[ch].remain >> 5) & 0x7FFFu); }
     uint64_t instructions = 0;
 
 private:
     friend struct DspJit;
-    struct DspJit* jit_ = nullptr;   // arm64 recompiler (dsp_jit.cpp); null = interpreter
+    struct DspJit* jit_ = nullptr;   // x86-64 recompiler (jit.cpp); null = interpreter
     bool jitFlush_ = false;          // program memory changed: compiled code is stale
     bool hwTouched_ = false;         // a hardware register was accessed (block verification)
     bool JitInit();
@@ -109,7 +117,7 @@ private:
     // accelerator
     uint16_t AcceleratorRead();
     void DoDma();
-    void LoadCoefficientRom();
+    void LoadCoefficientRom(uint16_t base);
 
     uint16_t ReadReg(uint32_t reg);
     void WriteReg(uint32_t reg, uint16_t v);

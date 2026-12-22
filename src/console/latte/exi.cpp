@@ -21,7 +21,7 @@ bool Exi::Write32(uint32_t offset, uint32_t val) {
         uint32_t newCs = (val >> 7) & 7u;
         uint32_t clearMask = val & 0x0000080Au;
         csr_ = (val & ~0x0000080Au) | (csr_ & 0x0000080Au & ~clearMask);
-        if (newCs == 0 || newCs != oldCs) rtc_.Deselect();
+        if (rtc_ && (newCs == 0 || newCs != oldCs)) rtc_->Deselect();
         return false;
     }
     case 0x04: mar_ = val; return false;
@@ -31,8 +31,10 @@ bool Exi::Write32(uint32_t offset, uint32_t val) {
         cr_ = val;
         if (val & 1u) { // TSTART
             uint32_t rw = (val >> 2) & 3u; // 0=read, 1=write, 2=rdwr
-            if ((csr_ & 0x00000380u) == 0x00000100u) // CS1 = RTC/SRAM
-                rtc_.Transfer(rw == 1u || rw == 2u, rw == 0u || rw == 2u, data_);
+            if (rtc_ && (csr_ & 0x00000380u) == 0x00000100u) // CS1 = RTC/SRAM
+                rtc_->Transfer(rw == 1u || rw == 2u, rw == 0u || rw == 2u, data_);
+            else if (rw == 0 || rw == 2)
+                data_ = 0xFFFFFFFFu; // no selected device drives the data line
             cr_ &= ~1u; // clear TSTART (complete)
             csr_ |= 0x08u; // set TCINT
             if (csr_ & 0x04u) return true; // EXI IRQ (bit 20)

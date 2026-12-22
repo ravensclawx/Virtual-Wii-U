@@ -1,8 +1,8 @@
 #pragma once
 // A USB hard drive in one of the console's external ports: a high-speed mass-storage device (bulk-only
-// transport, SCSI transparent command set) whose sectors are an image file on the Mac.
+// transport, SCSI transparent command set) whose sectors are an image file on the host.
 //
-// STAND-IN: no particular drive is modelled. This is a generic drive seen only at its
+// STAND-IN (PHILOSOPHY.md rule 6): no particular drive is modelled. This is a generic drive seen only at its
 // USB side: its descriptors, the bulk-only transport's command and status wrappers (USB Mass Storage Class
 // Bulk-Only Transport 1.0) and the SCSI commands a host's driver sends a disk (SPC-4 / SBC-3). Behind that
 // there is no bridge chip and no disk mechanism: every command is done at once and the medium never fails.

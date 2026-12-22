@@ -38,7 +38,7 @@ private:
     bool running_ = false;      // the decoder processor is out of reset with its clock on
     uint32_t rptr_ = 0;
     bool inIb_ = false;
-    std::unique_ptr<host::H264Vt> h264_;
+    std::unique_ptr<host::H264Decoder> h264_;
     std::vector<uint8_t> sps_;
     std::map<uint32_t, std::vector<uint8_t>> pps_;
     uint64_t pictures_ = 0;

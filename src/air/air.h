@@ -1,5 +1,5 @@
 /* The air: the space between the two Wi-Fi chips, the one on the console's GamePad host chip (DRH) and the one
- * in the GamePad. STAND-IN for the radio: there is no 802.11 exchange and no encryption.
+ * in the GamePad. STAND-IN for the radio (PHILOSOPHY.md rule 6): there is no 802.11 exchange and no encryption.
  *
  * What crosses is what would cross the air, one level up: which network is there, joining it with its name and
  * key, whole Ethernet frames, and the network's clock. Each end is a Wi-Fi chip model; neither firmware can

@@ -2,7 +2,7 @@
 // The screen controller of the GamePad's system chip (0xF0009400): one layer of 854 x 480, 8 bits a pixel
 // through a palette (or RGB565), a gamma curve, and the decoder's picture under it.
 //
-// ASSUMPTIONS: how opaque the layer is over the picture, black with both switched off,
+// ASSUMPTIONS (PHILOSOPHY.md rule 6): how opaque the layer is over the picture, black with both switched off,
 // and the timing of the scan;
 // both are set out where they are used (lcd.cpp).
 #include "gamepad/services.h"

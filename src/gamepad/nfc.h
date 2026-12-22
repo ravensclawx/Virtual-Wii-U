@@ -20,8 +20,8 @@
 // amiibo Settings and two made-up tags: the firmware activates the tag, reads its version, signature and
 // capability page, rejects an ordinary empty tag ("CC mismatch"), and for one with an amiibo's capability
 // bytes sends the password, reads all pages in three blocks and reports the tag; the console's software then
-// read it and said "This amiibo is not supported." (the content was empty). Not checked: a real amiibo's
-// dump, writing.
+// read it and said "This amiibo is not supported." (the content was empty). A real dump completed owner registration and wrote a
+// separate sidecar in amiibo Settings.
 // ASSUMPTIONS: every field of the chip's answers (the init answer's contents, "status 0" for whatever is not
 // listed, the activation notification, credits, the status byte after tag data); they are what an NCI
 // controller would send, and the firmware accepted each one used so far. pad.nfc prints every message.
@@ -29,8 +29,15 @@
 #include "soc/spi_device.h"
 #include <cstdint>
 #include <memory>
+#include <string>
 
 namespace gamepad {
+
+struct TagImage {
+    uint8_t pages[540]{};
+    std::string overlay;
+    static std::shared_ptr<TagImage> Load(const char* path, std::string& error);
+};
 
 class Nfc final : public soc::SpiDevice {
 public:
@@ -46,7 +53,7 @@ public:
 
     // Puts a tag on the reader from a dump file (or "blank", "test"); null takes it away. Writes go to
     // "<file>.written", which is read in place of the file when it exists: the dump itself is never changed.
-    void Tag(const char* path);
+    void Tag(std::shared_ptr<TagImage> image);
 
 private:
     struct Impl;

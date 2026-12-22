@@ -36,7 +36,7 @@ public:
     // One instruction with the interpreter, and the Latte timer's share of it.
     void Step();
     // Runs up to `budget` instructions, with the recompiler where it can. Yields early when an Espresso core
-    // has an interrupt pending. STAND-IN: at the address of
+    // has an interrupt pending. STAND-IN (PHILOSOPHY.md rule 6, "Waiting without running"): at the address of
     // the IOSU kernel's idle loop the rest of the budget is not run and time moves to the next alarm.
     uint32_t RunQuantum(uint32_t budget);
     // For the recompiler: ends the time slice when a device write made an interrupt pending.

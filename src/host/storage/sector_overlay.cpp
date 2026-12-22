@@ -1,14 +1,11 @@
 #include "host/storage/sector_overlay.h"
 #include <algorithm>
 #include <cerrno>
-#include <copyfile.h>
+#include "host/platform.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
-#include <unistd.h>
+#include "host/posix.h"
 
 namespace host {
 static constexpr size_t kRecord = sizeof(uint32_t) + 512;
@@ -90,16 +87,15 @@ void SectorOverlay::Write(uint32_t sector, const uint8_t* in) {
     std::memcpy(changes_[sector].data(), in, 512);
 }
 
-// Clone into a private sibling directory on APFS. copyfile falls back to
-// copying data on other filesystems. Only replace the live file after sync.
+// Clone into a private sibling directory (an APFS clone or a Linux reflink where the filesystem has them,
+// a plain copy otherwise). Only replace the live file after sync.
 bool SectorOverlay::Save() const {
     if (changes_.empty()) return true;
     if (path_.empty()) return false;
     std::string dir = path_ + ".XXXXXX";
     if (!mkdtemp(dir.data())) return false;
     std::string temp = dir + "/delta";
-    bool ok = !bytes_ || copyfile(path_.c_str(), temp.c_str(), nullptr,
-                                 COPYFILE_DATA | COPYFILE_CLONE | COPYFILE_EXCL) == 0;
+    bool ok = !bytes_ || host::CloneFile(path_.c_str(), temp.c_str());
     int fd = ok ? open(temp.c_str(), O_WRONLY | O_CREAT, 0600) : -1;
     ok = fd >= 0;
     size_t end = bytes_;
@@ -115,7 +111,7 @@ bool SectorOverlay::Save() const {
     }
     if (ok) ok = fsync(fd) == 0;
     if (fd >= 0 && close(fd) != 0) ok = false;
-    if (ok) ok = rename(temp.c_str(), path_.c_str()) == 0;
+    if (ok) ok = host::ReplaceFileAtomic(temp.c_str(), path_.c_str()) == 0;
     if (!ok) unlink(temp.c_str());
     rmdir(dir.c_str());
     return ok;

@@ -1,14 +1,12 @@
 // STAND-IN for the home network's own services: the router's ARP answers, its address service
 // (DHCP: the one station is always given 192.168.42.2), ping answered for every address, and DNS
-// answered through the Mac's resolver. See network.h.
+// answered through the host's resolver. See network.h.
 #include "host/network/network.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
-#include <arpa/inet.h>
-#include <netdb.h>
-#include <netinet/in.h>
+#include "host/net.h"
 
 namespace host {
 
@@ -104,6 +102,24 @@ void Network::AnswerPing(const uint8_t* eth, const uint8_t* ip, uint8_t ihl, uin
     Emit(rep);
 }
 
+static bool IsVirtualNintendoNetworkHost(const std::string& raw) {
+    std::string h = raw;
+    std::transform(h.begin(), h.end(), h.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    auto endsWith = [&](const char* suf) {
+        const size_t n = std::strlen(suf);
+        return h.size() >= n && h.compare(h.size() - n, n, suf) == 0;
+    };
+    if (h == "account.nintendo.net" || h == "conntest.nintendowifi.net" ||
+        h == "ctest.cdn.nintendo.net" || h == "mii-images.cdn.nintendo.net" ||
+        h == "idbe-wup.cdn.nintendo.net" || h == "pushmore.wup.shop.nintendo.net" ||
+        h == "tagaya.wup.shop.nintendo.net" || h == "ecs.wup.shop.nintendo.net" ||
+        h == "ias.wup.shop.nintendo.net" || h == "cas.wup.shop.nintendo.net" ||
+        h == "samurai.wup.shop.nintendo.net" || h == "ninja.wup.shop.nintendo.net") {
+        return true;
+    }
+    return endsWith(".olv.nintendo.net") || endsWith(".app.nintendo.net");
+}
+
 void Network::AskDns(const uint8_t* pay, size_t payLen, uint32_t dstIp, uint16_t srcPort) {
     // Parse DNS QNAME
     std::string qname;
@@ -121,10 +137,13 @@ void Network::AskDns(const uint8_t* pay, size_t payLen, uint32_t dstIp, uint16_t
     DnsQuery query{qname, dstIp, srcPort, {pay, pay + qend}, {}};
     if (qname.empty()) {
         ReplyDns(query, 0);
+    } else if (customNetwork_ && IsVirtualNintendoNetworkHost(qname)) {
+        ReplyDns(query, kVirtualServerIp);
     } else if (pendingDns_.size() < 8) {
         // The host resolver can block for seconds. Bound outstanding
         // UDP requests and keep all SDIO state on the emulation thread.
         query.result = std::async(std::launch::async, [qname]() -> uint32_t {
+            host::net::Init();
             struct addrinfo hints{}, *res = nullptr;
             hints.ai_family = AF_INET;
             if (getaddrinfo(qname.c_str(), nullptr, &hints, &res) != 0 || !res) return 0;

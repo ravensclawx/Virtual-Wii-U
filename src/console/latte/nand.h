@@ -8,7 +8,7 @@ namespace console {
 class Bus;
 
 // Starbuck / Latte SLC NAND Flash Controller (0x0D010000..0x0D01001C, mirrored at 0x0D810000).
-// The two flash chips it drives are console::NandFlash; their contents are files on the Mac
+// The two flash chips it drives are console::NandFlash; their contents are files on the host
 // (host::PageImage).
 class NandController {
 public:
@@ -17,7 +17,7 @@ public:
 
     bool LoadSLC(const std::string& slcPath);
     bool LoadSLCCMPT(const std::string& slccmptPath);
-    void SaveOverlays() const;
+    void SaveOverlays();
     NandFlash& Slc() { return slc_; }   // bank 1, the system flash
 
     uint32_t Read32(uint32_t offset);

@@ -40,6 +40,7 @@ struct VwiiContent {
 struct DownloadedVwiiTitle {
     uint64_t nusTitleId = 0;        // NUS TID (00000007-*, 00070002-*, 00070008-*)
     uint64_t installedTitleId = 0;  // SLCCMPT TID from TMD (00000001-*, 00010002-*, 00010008-*)
+    uint16_t groupId = 0;  // ISFS group that IOS assigns when launching the title.
     uint16_t version = 0;
     std::vector<uint8_t> tmd;       // exact v0 TMD without cert chain
     std::vector<uint8_t> ticket;    // exact 676-byte (0x2A4) v0 ticket without cert chain

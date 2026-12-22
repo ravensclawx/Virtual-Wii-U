@@ -1,7 +1,8 @@
 // See soc.h.
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "gamepad/soc.h"
 #include "cpu/arm926/arm926.h"
+#include "cpu/arm926/jit.h"
 #include "gamepad/i2c.h"
 #include "gamepad/lcd.h"
 #include "gamepad/nfc.h"
@@ -16,6 +17,7 @@
 #include "soc/sd_host.h"
 #include "soc/spi.h"
 #include "soc/timer.h"
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -102,7 +104,8 @@ struct Soc::Impl final : Services, cpu::Arm926Bus, soc::SpiDevice, soc::Memory {
     }
 
     // ---- what the processor core asks (cpu::Arm926Bus)
-    uint8_t* GetPhysPtr(uint32_t addr, uint32_t) override {
+    uint8_t* GetPhysPtr(uint32_t addr, uint32_t len) override {
+        if (addr >= kRamSize || len > kRamSize - addr) return nullptr;
         uint8_t* p = ReadPointer(addr);
         return p == WritePointer(addr) ? p : nullptr;      // (the boot ROM's page reads one thing and writes another)
     }
@@ -131,6 +134,8 @@ struct Soc::Impl final : Services, cpu::Arm926Bus, soc::SpiDevice, soc::Memory {
         RegisterWrite(pa & ~3u, v, 4);
     }
     bool IrqLine() override { return irqLine; }
+    void InstructionCacheInvalidated() override { if (jit) jit->FlushAll("GamePad I-cache invalidate"); }
+    std::unique_ptr<cpu::ArmJit> jit = cpu::ArmJit::Create(false, 16u << 20, "GamePad");
 
     // ---- what the blocks and chips are given (Services)
     void Map(uint32_t base, uint32_t size, const char* name, ReadFn read, WriteFn write) override { regions.push_back({ base, size, name, std::move(read), std::move(write) }); }
@@ -158,6 +163,7 @@ struct Soc::Impl final : Services, cpu::Arm926Bus, soc::SpiDevice, soc::Memory {
     // The size of the caches (cache type register) is this chip's.
     cpu::Arm926 cpu{ *this, { .bigEndian = false, .resetSctlr = 0x00050078, .cacheType = 0x1D152152, .checkAccess = true, .name = " GamePad" } };
     uint64_t now = 0;                // clock periods since power-on
+    uint64_t targetNow = 0;          // exact cumulative 108 MHz target (0 ppm drift across JIT slices)
     bool irqLine = false;
     bool resetRequest = false;
 
@@ -220,7 +226,9 @@ struct Soc::Impl final : Services, cpu::Arm926Bus, soc::SpiDevice, soc::Memory {
             if (debug::Value("pad.debug")) std::fprintf(stderr, "[sys] soft reset -> RAM boot\n");
             romMapped = false;
             cpu.InvalidateTLB();
+            if (jit) jit->FlushAll("GamePad soft reset");
             resetRequest = true;
+            cpu.resetRequest = true;
         }
     }
 
@@ -270,7 +278,7 @@ struct Soc::Impl final : Services, cpu::Arm926Bus, soc::SpiDevice, soc::Memory {
     // ASSUMPTIONS: the input's frame event comes with each picture of the sensor, so only while the sensor is
     // awake (its register 0x0E bit 3 clear: the firmware writes E0 to wake it, E8 for sleep); the sensor's
     // rate is 60 a second over (register 0x11 + 1) (the firmware writes 01 and 03 for its two rates).
-    // STAND-IN: the sensor gives the picture it is handed from outside (the Mac's camera), or black.
+    // STAND-IN: the sensor gives the picture it is handed from outside (the host's camera), or black.
     console::DrhVideo camera{ 640, 480, "gamepad" };
     std::vector<uint8_t> cameraPicture;       // 640 x 480 R G B x, when one has been given
     uint64_t cameraNext = 0;
@@ -375,6 +383,32 @@ struct Soc::Impl final : Services, cpu::Arm926Bus, soc::SpiDevice, soc::Memory {
 
     // Runs up to `n` instructions; returns the clock periods that went by.
     int RunProcessor(int n) {
+        const bool debugActive = hashFile != nullptr || sampling || printTrace ||
+                                 tracePc[0] != 0xFFFFFFFFu || cpu.watchWrite != 0;
+        if (jit && !debugActive) {
+            int done = 0;
+            while (done < n) {
+                if (__builtin_expect(resetRequest || cpu.resetRequest, 0)) {
+                    resetRequest = false;
+                    cpu.Reset(0);
+                    jit->FlushAll("GamePad reset");
+                }
+                cpu.TakeInterrupt();
+                if (cpu.waiting) {
+                    if (irqLine) cpu.waiting = false;
+                    else return n;                               // asleep: the time goes by
+                }
+                const int rem = n - done;
+                if (rem >= 64) {
+                    const uint32_t ran = jit->Run(cpu, uint32_t(rem - 63));
+                    done += int(ran ? ran : 1u);
+                } else {
+                    cpu.Execute();
+                    done++;
+                }
+            }
+            return done;
+        }
         int done = 0;
         while (done < n) {
             if (__builtin_expect(resetRequest, 0)) { resetRequest = false; cpu.Reset(0); }
@@ -554,6 +588,7 @@ bool Soc::BootFromFlash(const uint8_t* flash, size_t size) {
                     impl_->Write32(0xF0005108u, 0x00000300u);
                     impl_->romMapped = false;
                     impl_->cpu.Reset(0);
+                    if (impl_->jit) impl_->jit->FlushAll("GamePad LVC load");
                     return true;
                 }
             }
@@ -597,7 +632,12 @@ void Soc::PrintSamples() { impl_->PrintSamples(); }
 
 void Soc::Run(int cycles) {
     // The blocks are moved on after at most 1000 instructions.
-    for (int n = cycles; n > 0;) { const int k = impl_->RunProcessor(n < 1000 ? n : 1000); impl_->Tick(k); n -= k; }
+    impl_->targetNow += uint64_t(cycles);
+    while (impl_->now < impl_->targetNow) {
+        const uint64_t rem = impl_->targetNow - impl_->now;
+        const int k = impl_->RunProcessor(rem < 1000 ? int(rem) : 1000);
+        impl_->Tick(k);
+    }
 }
 
 void Soc::PrintState(FILE* to, double seconds) {

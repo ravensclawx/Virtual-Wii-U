@@ -1,5 +1,5 @@
 // See wifi.h.
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "gamepad/wifi.h"
 #include <cstdio>
 #include <cstdlib>

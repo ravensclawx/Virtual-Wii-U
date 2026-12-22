@@ -38,7 +38,7 @@ bool CallsSleepingConsole(const std::string& dir) {
     static const struct { Kind kind; const char* file; uint8_t first; } all[] = { { Kind::Remote, "wii_remote_memory.bin", 0x21 }, { Kind::Pro, "pro_controller_memory.bin", 0x22 } };
     for (const auto& d : all) {
         Hands& h = TheHands(d.kind);
-        if (!(d.kind == Kind::Pro ? h.pro.load() : h.buttons.load())) continue;
+        if (!(d.kind == Kind::Pro ? h.pro.load() : (h.buttons.load() || h.pro.load()))) continue;
         bool paired = false, known = false;
         if (FILE* f = std::fopen((dir + d.file).c_str(), "rb")) { paired = std::fgetc(f) > 0; std::fclose(f); }
         if (FILE* f = std::fopen((dir + "bt_module_memory.bin").c_str(), "rb")) {
@@ -231,9 +231,10 @@ bool WiiRemote::KeyFor(const BtAddress& host, BtKey& key) const {
 }
 
 void WiiRemote::LinkUp(console::BtRadio& radio, const BtAddress&, bool pagedByDevice) {
+    recentLinkMs_ = retryMs_ = 0;
     radio_ = &radio; byDevice_ = pagedByDevice;
     for (Channel& c : channels_) c = Channel();
-    if (!pro_) PlugNunchuk(hands_.nunchuk.load());
+    if (!pro_) Plug(hands_.extension.load());
     ciphered_ = false; extension_[0xF0] = 0; paused_ = false;
     mode_ = 0x30; continuous_ = false; cameraOn_ = false; leds_ = 0; changed_ = true; syncMs_ = 0; hands_.calling.store(0);
     feedback_.leds.store(0); feedback_.rumble.store(false); feedback_.linked.store(true);
@@ -244,7 +245,8 @@ void WiiRemote::LinkUp(console::BtRadio& radio, const BtAddress&, bool pagedByDe
 
 void WiiRemote::LinkDown() {
     if (!pro_) { TheSpeaker().Enable(false); TheSpeaker().Mute(false); }
-    if (radio_) std::printf("[%s] the link is gone; the remote is off\n", tag_);
+    if (radio_ && paired_) recentLinkMs_ = 5000;
+    if (radio_) std::printf("[%s] the link is gone\n", tag_);
     radio_ = nullptr;
     feedback_.linked.store(false); feedback_.rumble.store(false); feedback_.leds.store(0);   // without the link it switches itself off
 }
@@ -438,11 +440,25 @@ void WiiRemote::Buttons(Bytes& r) const {
 // ASSUMPTION (public descriptions): that pause, and the calibration's layout: zero g X Y Z, their low bits, one
 // g X Y Z, their low bits, the stick's X maximum, minimum, centre, Y the same, then the sum of those 14 bytes plus
 // 0x55 and plus 0xAA. Values: zero g 0x80, one g 0xB3, the stick from 0x20 to 0xE0 around 0x80.
-void WiiRemote::PlugNunchuk(bool in) {
-    nunchukIn_ = in;
+void WiiRemote::Plug(Extension device) {
+    port_ = device;
     std::memset(extension_, 0, sizeof extension_);
     ciphered_ = false;
-    if (in) {
+    if (Classic()) {
+        extension_[0xFA] = device == Extension::ClassicPro ? 1 : 0;
+        extension_[0xFC] = 0xA4;
+        extension_[0xFD] = 0x20;
+        extension_[0xFE] = extension_[0xFF] = 1;
+        // Four sticks' max/min/centre values in eight-bit units and two trigger zeroes.
+        for (int i = 0; i < 12; i += 3) {
+            extension_[0x20 + i] = 0xE0;
+            extension_[0x21 + i] = 0x20;
+            extension_[0x22 + i] = 0x80;
+        }
+        extension_[0x2E] = uint8_t(4 * 0x180 + 0x55);
+        extension_[0x2F] = uint8_t(4 * 0x180 + 0xAA);
+        std::memcpy(extension_ + 0x30, extension_ + 0x20, 16);
+    } else if (device == Extension::Nunchuk) {
         static const uint8_t id[6] = { 0x00, 0x00, 0xA4, 0x20, 0x00, 0x00 };
         std::memcpy(&extension_[0xFA], id, 6);
         uint8_t cal[16] = { 0x80, 0x80, 0x80, 0x00, 0xB3, 0xB3, 0xB3, 0x00, 0xE0, 0x20, 0x80, 0xE0, 0x20, 0x80 };
@@ -453,11 +469,42 @@ void WiiRemote::PlugNunchuk(bool in) {
     }
 }
 
+// WiiBrew, Classic Controller data formats 1..3. Register reads and streaming use the same sample.
+void WiiRemote::SampleClassic() {
+    const auto axis = [](int v) { return 512 + std::clamp(v, -1000, 1000) * 384 / 1000; };
+    const int lx = axis(hands_.lx), ly = axis(hands_.ly), rx = axis(hands_.rx), ry = axis(hands_.ry);
+    const uint32_t b = hands_.pro.load();
+    const auto trigger = [&](uint32_t click, int v) {
+        if (b & click) return 255;
+        return port_ == Extension::ClassicPro ? 0 : std::clamp(v, 0, 1000) * 255 / 1000;
+    };
+    const int lt = trigger(kProL, hands_.lt), rt = trigger(kProR, hands_.rt);
+    uint8_t* e = extension_ + 8;
+    std::memset(e, 0, 21);
+    if (extension_[0xFE] == 1) {
+        *e++ = uint8_t((lx >> 4) | ((rx >> 2) & 0xC0));
+        *e++ = uint8_t((ly >> 4) | (rx & 0xC0));
+        *e++ = uint8_t((ry >> 5) | ((rx & 32) << 2) | ((lt >> 1) & 0x60));
+        *e++ = uint8_t((lt << 2 & 0xE0) | (rt >> 3));
+    } else {
+        for (int v : {lx, rx, ly, ry}) *e++ = uint8_t(v >> 2);
+        if (extension_[0xFE] == 2)
+            *e++ = uint8_t((lx & 3) | (rx & 3) << 2 | (ly & 3) << 4 | (ry & 3) << 6);
+        *e++ = uint8_t(lt);
+        *e++ = uint8_t(rt);
+    }
+    *e++ = uint8_t(~b | 1);
+    // The second byte's switches run in the opposite order to the Wii U Pro Controller.
+    *e = 0xFF;
+    for (unsigned i = 0; i < 8; ++i) if (b & (0x100u << i)) *e &= uint8_t(~(0x80u >> i));
+}
+
 // A number that changes when what the sensors and the sticks report changes.
 uint32_t WiiRemote::Moved() const {
     const Hands& h = hands_;
     uint32_t v = uint32_t(h.lx.load() * 31 + h.ly.load() * 17 + h.rx.load() * 7 + h.ry.load());
     if (!pro_) for (const auto* a : { &h.ax, &h.ay, &h.az, &h.nx, &h.ny, &h.nax, &h.nay, &h.naz }) v = v * 131u + uint32_t(a->load(std::memory_order_relaxed));
+    if (Classic()) v = ((v * 131u + h.pro.load()) * 131u + uint32_t(h.lt.load())) * 131u + uint32_t(h.rt.load());
     return v;
 }
 
@@ -472,22 +519,23 @@ void WiiRemote::Output(const uint8_t* p, size_t n) {
     case 0x11: leds_ = d[0] >> 4; feedback_.leds.store(leds_); break;
     case 0x12:
         if (mode_ != d[1]) std::printf("[%s] the console asks for reports of kind 0x%02x\n", tag_, d[1]);
-        continuous_ = (d[0] & 0x04) != 0; mode_ = d[1]; changed_ = true; paused_ = false;
+        continuous_ = (d[0] & 0x04) != 0; mode_ = d[1]; secondHalf_ = false; changed_ = true; paused_ = false;
         break;
     case 0x14: if (!pro_) TheSpeaker().Enable((d[0] & 0x04) != 0); break;
     case 0x19: if (!pro_) TheSpeaker().Mute((d[0] & 0x04) != 0); break;
     case 0x18: if (!pro_) TheSpeaker().Data(d + 1, std::min<size_t>({ size_t(d[0] >> 3), 20, n - 2 })); return; // never acknowledged
     case 0x13: case 0x1A: cameraOn_ = (d[0] & 0x04) != 0; break;
-    case 0x15: { Bytes r = { 0x20 }; Buttons(r); r.insert(r.end(), { uint8_t(leds_ << 4 | (cameraOn_ ? 8 : 0) | (!pro_ && TheSpeaker().Enabled() ? 4 : 0) | (pro_ || nunchukIn_ ? 2 : 0)), 0, 0, 0xA0 }); Input(r); return; }
+    case 0x15: { Bytes r = { 0x20 }; Buttons(r); r.insert(r.end(), { uint8_t(leds_ << 4 | (cameraOn_ ? 8 : 0) | (!pro_ && TheSpeaker().Enabled() ? 4 : 0) | (pro_ || port_ != Extension::None ? 2 : 0)), 0, 0, 0xA0 }); Input(r); return; }
     case 0x16: { // write: space, address, size, 16 bytes
         const uint32_t addr = uint32_t(d[1]) << 16 | uint32_t(d[2]) << 8 | d[3];
         const size_t size = std::min<size_t>(d[4], 16);
         if (d[0] & 0x04) { // the registers: the camera's, and the Pro Controller's extension
             const uint32_t page = addr >> 16 & 0xFE;
-            if (page == 0xA4 && (pro_ || nunchukIn_)) {
+            if (page == 0xA4 && (pro_ || port_ != Extension::None)) {
                 for (size_t i = 0; i < size; i++) if ((addr & 0xFF) + i < 0xFA) extension_[(addr & 0xFF) + i] = d[5 + i];
                 // 0x55 at 0xF0 switches the cipher off; 0xAA there and then 16 bytes at 0x40 switch it on with a key.
                 if ((addr & 0xFF) == 0xF0) ciphered_ = false;
+                if (Classic() && (addr & 0xFF) == 0xFE && size && d[5] >= 1 && d[5] <= 3) extension_[0xFE] = d[5];
                 if (extension_[0xF0] == 0xAA && (addr & 0xFF) <= 0x4F && (addr & 0xFF) + size > 0x4F) MakeKey();
             }
             else if (page == 0xA2 && !pro_) { for (size_t i = 0; i < size; i++) TheSpeaker().Write((addr & 0xFF) + uint32_t(i), d[5 + i]); }
@@ -506,11 +554,12 @@ void WiiRemote::Output(const uint8_t* p, size_t n) {
         size_t size = size_t(d[4]) << 8 | d[5];
         const bool regs = (d[0] & 0x04) != 0;
         uint8_t error = 0;
-        const bool ext = regs && (addr >> 16 & 0xFE) == 0xA4 && (pro_ || nunchukIn_);
+        const bool ext = regs && (addr >> 16 & 0xFE) == 0xA4 && (pro_ || port_ != Extension::None);
         const bool speaker = regs && (addr >> 16 & 0xFE) == 0xA2 && !pro_;
         if (regs && !ext && !speaker && (addr >> 16 & 0xFE) != 0xB0) error = 7;                 // nothing answers there
         else if (!regs && addr + size > memory_.size()) error = 8;
         if (error) { Bytes r = { 0x21 }; Buttons(r); r.insert(r.end(), { uint8_t(0xF0 | error), uint8_t(addr >> 8), uint8_t(addr) }); r.resize(22, 0); Input(r); return; }
+        if (ext && Classic()) SampleClassic();
         while (size) {
             const size_t part = std::min<size_t>(size, 16);
             Bytes r = { 0x21 }; Buttons(r);
@@ -541,6 +590,13 @@ void WiiRemote::DataReport() {
         int v[3];
         for (int i = 0; i < 3; i++) v[i] = std::clamp(0x209 + g[i] * one[i] / 1000, 0, 0x3FF);
         if (pro_) { v[0] = v[1] = 0x208; v[2] = 0x278; }
+        if (mode_ == 0x3E || mode_ == 0x3F) {
+            const int z = v[2] >> (mode_ == 0x3E ? 6 : 2);
+            r[1] |= uint8_t((z & 3) << 5);
+            r[2] |= uint8_t((z & 12) << 3);
+            r.push_back(uint8_t(v[mode_ & 1] >> 2));
+            return;
+        }
         r[1] |= uint8_t((v[0] & 3) << 5); r[2] |= uint8_t((v[1] & 2) << 4 | (v[2] & 2) << 5);
         r.insert(r.end(), { uint8_t(v[0] >> 2), uint8_t(v[1] >> 2), uint8_t(v[2] >> 2) });
     };
@@ -557,7 +613,11 @@ void WiiRemote::DataReport() {
         // Where the lights fall in the camera's picture for a pointer at (px, py) of the screen: measured
         // against the Wii U Menu's pointer (its library places the pointer from the lights; this is the inverse,
         // found by trial, for a Sensor Bar above the screen).
-        const int ex = 475 + (px - 500) * 456 / 1000, ey = 667 + (py - 500) * 611 / 1000;
+        // The Wii output has a different pointer gain in each axis.
+        // Fit both from quarter-screen targets with the same bar spacing.
+        const bool wii = hands_.wiiTv.load(std::memory_order_relaxed) && !hands_.atGamePad.load();
+        const int ex = 475 + (std::min(px,1000) - 500) * (wii ? 570 : 456) / 1000;
+        const int ey = (wii ? 662 : 667) + (std::min(py,1000) - 500) * (wii ? 436 : 611) / 1000;
         const int cx = 1023 - ex * 1023 / 1000;
         y = std::clamp(ey * 767 / 1000, 0, 767);
         x[0] = cx - 100; x[1] = cx + 100;
@@ -576,8 +636,11 @@ void WiiRemote::DataReport() {
         }
     };
     auto extension = [&](size_t n) {
-        Bytes e(n, pro_ || nunchukIn_ ? 0x00 : 0xFF);                                // a remote: nothing plugged in
-        if (nunchukIn_ && n >= 6) {
+        Bytes e(n, pro_ || port_ != Extension::None ? 0x00 : 0xFF);                                // a remote: nothing plugged in
+        if (Classic()) {
+            SampleClassic();
+            std::memcpy(e.data(), extension_ + 8, n);
+        } else if (port_ == Extension::Nunchuk && n >= 6) {
             // Stick X, Y; acceleration X, Y, Z (top eight of ten bits); then Z and C (0: pressed) and the low bits.
             const int sx = std::clamp(0x80 + hands_.nx.load() * 0x60 / 1000, 0, 255), sy = std::clamp(0x80 + hands_.ny.load() * 0x60 / 1000, 0, 255);
             int a[3] = { hands_.nax.load(), hands_.nay.load(), hands_.naz.load() };
@@ -593,7 +656,7 @@ void WiiRemote::DataReport() {
             e[8] = uint8_t(b) | 0x01; e[9] = uint8_t(b >> 8);
             e[10] = uint8_t((b >> 16 & 0x03) | 0x0C | 4 << 4);                       // not charging, no cable, battery full
         }
-        if (pro_ || nunchukIn_) Encrypt(e.data(), e.size(), 0);
+        if (pro_ || port_ != Extension::None) Encrypt(e.data(), e.size(), 0);
         r.insert(r.end(), e.begin(), e.end());
     };
     switch (mode_) {
@@ -605,16 +668,41 @@ void WiiRemote::DataReport() {
     case 0x36: camera(false); extension(9); break;
     case 0x37: accel(); camera(false); extension(6); break;
     case 0x3D: extension(21); break;
+    case 0x3E: case 0x3F:
+        accel();
+        for (int i = mode_ == 0x3E ? 0 : 2, end = i + 2; i < end; ++i) {
+            if (i >= 2 || x[i] < 0) {
+                r.insert(r.end(), 9, 0xFF);
+                continue;
+            }
+            // ASSUMPTION: a fixed five-pixel radius and brightness for both sensor bar spots.
+            r.insert(r.end(), {uint8_t(x[i]), uint8_t(y), uint8_t((y >> 8) << 6 | (x[i] >> 8) << 4 | 5),
+                uint8_t(std::max(x[i] - 5, 0) >> 3), uint8_t(std::max(y - 5, 0) >> 3),
+                uint8_t(std::min(x[i] + 5, 1023) >> 3), uint8_t(std::min(y + 5, 767) >> 3), 0, 0x80});
+        }
+        mode_ ^= 1;
+        secondHalf_ = !secondHalf_;
+        if (secondHalf_) changed_ = true; // even in non-continuous mode send the rest of the sample
+        break;
     default: r[0] = 0x30; break;
     }
     Input(r);
 }
 
+void WiiRemote::RadioRestarted() {
+    // A session that was active immediately before the radio went away
+    // may page its paired host again. No synthetic button, sync or link.
+    if (paired_ && (recentLinkMs_ || radio_) && !syncMs_) retryMs_ = 5000;
+    recentLinkMs_ = 0;
+}
+
 void WiiRemote::Millisecond(console::BtRadio& radio) {
     Hands& h = hands_;
+    if (recentLinkMs_) --recentLinkMs_;
     if (h.sync.load(std::memory_order_relaxed) > 0) {
         h.sync.fetch_sub(1);
         if (!radio_) {
+            recentLinkMs_ = retryMs_ = 0;
             syncMs_ = 20000;
             feedback_.pairing.store(true);
             std::printf("[%s] SYNC pressed: looking for a console for 20 s\n", tag_);
@@ -626,9 +714,15 @@ void WiiRemote::Millisecond(console::BtRadio& radio) {
     if (!radio_) {
         // Off. A button switches it on and it calls its console, for a few seconds.
         // (How long a real one goes on calling is not known: 30 s here, so that a console it has woken finds it.)
-        if (buttons && !sentButtons_ && paired_ && !syncMs_) { h.calling.store(30000); std::printf("[%s] a button is pressed: calling the console\n", tag_); }
-        sentButtons_ = buttons;
+        const uint32_t wake = buttons | h.pro.load();
+        if (wake && !sentButtons_ && paired_ && !syncMs_) { h.calling.store(30000); std::printf("[%s] a button is pressed: calling the console\n", tag_); }
+        sentButtons_ = wake;
         const int left = h.calling.load();
+        if (retryMs_) {
+            const bool page = (retryMs_ % 100) == 0;
+            --retryMs_;
+            if (page && !left && !syncMs_ && paired_) radio.Page(*this);
+        }
         if (left > 0 && paired_) { h.calling.store(left - 1); if (left % 100 == 0) radio.Page(*this); }
         return;
     }
@@ -636,12 +730,13 @@ void WiiRemote::Millisecond(console::BtRadio& radio) {
     const bool lit = !h.atGamePad.load(std::memory_order_relaxed) || h.gamePadLights.load(std::memory_order_relaxed);
     const int px = lit ? h.pointX.load(std::memory_order_relaxed) : -1, py = lit ? h.pointY.load(std::memory_order_relaxed) : -1;
     if (buttons != sentButtons_ || px != sentX_ || py != sentY_ || sticks != sentSticks_) changed_ = true;
-    if (!pro_ && h.nunchuk.load(std::memory_order_relaxed) != nunchukIn_) {
-        PlugNunchuk(!nunchukIn_);
-        std::printf("[%s] a Nunchuk is %s\n", tag_, nunchukIn_ ? "plugged in" : "taken out");
-        if (nunchukIn_ && cipher_.empty()) std::printf("[%s] (without system/console/extension_cipher.bin it reads wrongly if the console switches the cipher on)\n", tag_);
+    const Extension requested = h.extension.load();
+    if (!pro_ && requested != port_) {
+        // Report removal before insertion so the console reads the new identity and calibration.
+        Plug(port_ == Extension::None ? requested : Extension::None);
+        if (port_ != Extension::None && cipher_.empty()) std::printf("[%s] (without system/console/extension_cipher.bin it reads wrongly if the console switches the cipher on)\n", tag_);
         Bytes r = { 0x20 }; Buttons(r);
-        r.insert(r.end(), { uint8_t(leds_ << 4 | (cameraOn_ ? 8 : 0) | (TheSpeaker().Enabled() ? 4 : 0) | (nunchukIn_ ? 2 : 0)), 0, 0, 0xA0 });
+        r.insert(r.end(), { uint8_t(leds_ << 4 | (cameraOn_ ? 8 : 0) | (TheSpeaker().Enabled() ? 4 : 0) | (port_ != Extension::None ? 2 : 0)), 0, 0, 0xA0 });
         Input(r);
         paused_ = true;
     }

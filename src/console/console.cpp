@@ -1,6 +1,7 @@
 #include "remote/wii_remote.h"
+#include "host/platform.h"
 #include "console/console.h"
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "console/boot.h"
 #include "console/scheduler.h"
 #include "air/air.h"
@@ -137,9 +138,77 @@ bool ReadSurface(Bus& bus, const LatteGpu::DisplaySurface& s, std::vector<uint8_
     return true;
 }
 
+void ScaleRgba8(const uint8_t* src, uint32_t sw, uint32_t sh, std::vector<uint8_t>& dst, uint32_t dw, uint32_t dh) {
+    dst.resize(size_t(dw) * dh * 4);
+    if (sw == dw && sh == dh) {
+        std::memcpy(dst.data(), src, dst.size());
+        return;
+    }
+    const uint32_t xStep = (sw > 1 && dw > 1) ? (((sw - 1u) << 16) / (dw - 1u)) : 0u;
+    const uint32_t yStep = (sh > 1 && dh > 1) ? (((sh - 1u) << 16) / (dh - 1u)) : 0u;
+    for (uint32_t y = 0; y < dh; ++y) {
+        const uint32_t sy16 = (sh == dh) ? (y << 16) : (y * yStep);
+        const uint32_t y0 = sy16 >> 16;
+        const uint32_t y1 = std::min(y0 + 1u, sh - 1u);
+        const uint32_t fy = sy16 & 0xFFFFu;
+        const uint32_t iy = 65536u - fy;
+        const uint8_t* row0 = src + size_t(y0) * sw * 4;
+        const uint8_t* row1 = src + size_t(y1) * sw * 4;
+        uint8_t* out = dst.data() + size_t(y) * dw * 4;
+        if (fy == 0) {
+            for (uint32_t x = 0; x < dw; ++x) {
+                const uint32_t sx16 = x * xStep;
+                const uint32_t x0 = sx16 >> 16;
+                const uint32_t x1 = std::min(x0 + 1u, sw - 1u);
+                const uint32_t fx = sx16 & 0xFFFFu;
+                const uint32_t ix = 65536u - fx;
+                const uint8_t* p0 = row0 + size_t(x0) * 4;
+                const uint8_t* p1 = row0 + size_t(x1) * 4;
+                out[0] = uint8_t((p0[0] * ix + p1[0] * fx + 32768u) >> 16);
+                out[1] = uint8_t((p0[1] * ix + p1[1] * fx + 32768u) >> 16);
+                out[2] = uint8_t((p0[2] * ix + p1[2] * fx + 32768u) >> 16);
+                out[3] = 255;
+                out += 4;
+            }
+        } else {
+            for (uint32_t x = 0; x < dw; ++x) {
+                const uint32_t sx16 = x * xStep;
+                const uint32_t x0 = sx16 >> 16;
+                const uint32_t x1 = std::min(x0 + 1u, sw - 1u);
+                const uint32_t fx = sx16 & 0xFFFFu;
+                const uint32_t ix = 65536u - fx;
+                const uint8_t* p00 = row0 + size_t(x0) * 4;
+                const uint8_t* p01 = row0 + size_t(x1) * 4;
+                const uint8_t* p10 = row1 + size_t(x0) * 4;
+                const uint8_t* p11 = row1 + size_t(x1) * 4;
+                for (int c = 0; c < 3; ++c) {
+                    const uint32_t top = (p00[c] * ix + p01[c] * fx + 32768u) >> 16;
+                    const uint32_t bot = (p10[c] * ix + p11[c] * fx + 32768u) >> 16;
+                    out[c] = uint8_t((top * iy + bot * fy + 32768u) >> 16);
+                }
+                out[3] = 255;
+                out += 4;
+            }
+        }
+    }
 }
 
-uint64_t Console::ElapsedTb() const { return priorTb_ + espresso[1]->tb; }
+// In Wii compatibility mode, AVM's set_dc_to_compat blanks both Cafe R600 CRTCs
+// (D1/D2CRTC_BLANK_CONTROL = 0x100) and muxes Hollywood's Video Interface (VI)
+// through Latte's scaler to the 854x480 DRH video input.
+bool ReadCompatGamepadPicture(Bus& bus, std::vector<uint8_t>& out, uint32_t& w, uint32_t& h) {
+    std::vector<uint8_t> vi;
+    uint32_t sw = 0, sh = 0;
+    if (!bus.HW().VideoInterface().Picture(bus, vi, sw, sh) || !sw || !sh) return false;
+    ScaleRgba8(vi.data(), sw, sh, out, 854u, 480u);
+    w = 854u;
+    h = 480u;
+    return true;
+}
+
+}
+
+uint64_t Console::ElapsedTb() const { return priorTb_ + espresso[1]->ElapsedTicks(); }
 uint64_t Console::ElapsedSteps() const { return priorSteps_ + espresso[0]->steps + espresso[1]->steps + espresso[2]->steps; }
 
 void Console::PressSync() {
@@ -150,18 +219,25 @@ void Console::PressPower() { bus.HW().PressPower(); }
 void Console::PressEject() { bus.HW().PressEject(); }
 
 bool Console::ReadTvPicture(std::vector<uint8_t>& rgba, uint32_t& w, uint32_t& h) {
+    if (bus.CompatWindow()) return bus.HW().VideoInterface().Picture(bus, rgba, w, h);
     return ReadSurface(bus, bus.HW().Gpu().GetTvSurface(), rgba, w, h);
 }
 
 bool Console::ReadGamepadPicture(std::vector<uint8_t>& rgba, uint32_t& w, uint32_t& h) {
+    if (bus.CompatWindow()) return ReadCompatGamepadPicture(bus, rgba, w, h);
     return ReadSurface(bus, bus.HW().Gpu().GetDrcSurface(), rgba, w, h);
 }
 
 void Console::FeedDrhPicture() {
     if (!bus.HW().DrhWantsPicture()) return;
+    if (bus.CompatWindow()) {
+        uint32_t w = 0, h = 0;
+        if (ReadCompatGamepadPicture(bus, drhPicture_, w, h)) bus.HW().SetDrhPicture(drhPicture_);
+        return;
+    }
     auto drc = bus.HW().Gpu().GetDrcSurface();
     if (drc.enabled && drc.primaryAddr && drc.width == 854 && drc.height == 480 &&
-        bus.HW().Gpu().ReadScanoutRgba8(drc.primaryAddr, 854, 480, drhPicture_)) {
+        bus.HW().Gpu().ReadScanoutRgba8(drc.primaryAddr, 854, 480, drhPicture_, true)) {
         if (drc.ovlEnabled) ApplyOverlayBlend(bus, drc, drhPicture_, 854, 480);
         bus.HW().SetDrhPicture(drhPicture_);
         return;
@@ -184,11 +260,16 @@ struct PowerCycle {
         console::Bus bus;
         bus.LoadOTP(consoleDir + "/otp.bin");
         bus.LoadSEEPROM(consoleDir + "/seeprom.bin");
-        bus.LoadSLC(consoleDir + "/slc.bin");
-        bus.LoadSLCCMPT(consoleDir + "/slccmpt.bin");
-        bus.LoadMLC(consoleDir + "/mlc.bin");
+        auto mount = [&](const char* name, auto load) {
+            if ((bus.*load)(consoleDir + "/" + name)) return true;
+            host.StorageOpenFailed(name);
+            return false;
+        };
+        if (!mount("slc.bin", &Bus::LoadSLC) || !mount("slccmpt.bin", &Bus::LoadSLCCMPT) ||
+            !mount("mlc.bin", &Bus::LoadMLC)) return End::Failed;
         bus.HW().Restore(kept);
         bus.HW().SetTvSurround(cfg.tvSurround || debug::On("tv.surround"));
+    bus.HW().SetCustomNetwork(cfg.customNetwork);
         if (cause == PowerCause::Reset) bus.GiveRam(std::move(KeptRam()));
         uint32_t entry = 0;
         if (!StarbuckBootChain(bus, entry, cause, &kept.bootInfo)) return End::Failed;
@@ -201,6 +282,7 @@ struct PowerCycle {
         espresso::EspressoCore ppc0(bus, 0), ppc1(bus, 1), ppc2(bus, 2);
         espresso::EspressoCore* ppcCores[3] = { &ppc0, &ppc1, &ppc2 };
         Console board(cfg, bus, cpu, ppcCores);
+        for (auto* core : ppcCores) core->sharedTb = &board.sharedTb;
         board.priorTb_ = tb;            // the host's clocks go on from where the last stay ended
         board.priorSteps_ = steps;
         board.padOn_ = padOn;
@@ -208,12 +290,22 @@ struct PowerCycle {
         bus.HW().SetEspressoHaltCallback([&]() { for (auto* core : ppcCores) core->halted = true; });
         bus.HW().SetEspressoResetCallback([&]() {
             // The security processor has released the main processor from reset: its boot ROM runs (console/boot.h),
-            // hardware reset clears Espresso's instruction cache, then all three cores start at 0x08000100.
-            if (!EspressoBootRom(bus, consoleDir)) return;
+            // hardware reset clears Espresso's instruction cache, then the boot core starts at the image body.
+            uint32_t entry;
+            const char* missingKey = nullptr;
+            if (!EspressoBootRom(bus, consoleDir, entry, missingKey)) {
+                if (missingKey) host.MissingBootKey(missingKey);
+                return false;
+            }
             espresso::jit::NotifyFlushAll();
             board.priorTb_ = board.ElapsedTb();
             board.priorSteps_ = board.ElapsedSteps();
-            for (auto* core : ppcCores) { core->Reset(0x08000100u); core->halted = false; }
+            board.sharedTb.store(0, std::memory_order_release);
+            for (auto* core : ppcCores) {
+                core->Reset(entry);
+                core->halted = bus.CompatWindow() && core != &ppc1;
+            }
+            return true;
         });
 
         // The GamePad host chip (DRH) gets its firmware, and the first time the GamePad is switched on. The two
@@ -238,10 +330,14 @@ struct PowerCycle {
             // Capture the fresh 854x480 DRC picture right at Latte's exact 59.94 Hz vsync (zero 1-frame-stale lag,
             // direct GPU readback without touching guest RAM).
             bus.HW().SetDrhCaptureCallback([&bus](std::vector<uint8_t>& out) -> bool {
+                if (bus.CompatWindow()) {
+                    uint32_t w = 0, h = 0;
+                    return ReadCompatGamepadPicture(bus, out, w, h);
+                }
                 auto drc = bus.HW().Gpu().GetDrcSurface();
                 if (!drc.enabled && !drc.ovlEnabled) return false;
                 if (drc.enabled && drc.primaryAddr && drc.width == 854 && drc.height == 480 &&
-                    bus.HW().Gpu().ReadScanoutRgba8(drc.primaryAddr, 854, 480, out)) {
+                    bus.HW().Gpu().ReadScanoutRgba8(drc.primaryAddr, 854, 480, out, true)) {
                     if (drc.ovlEnabled) ApplyOverlayBlend(bus, drc, out, 854, 480);
                     return true;
                 }
@@ -258,8 +354,17 @@ struct PowerCycle {
 
         const bool off = bus.HW().PowerOffAsked() && !host.StopAsked();
         const bool reset = off && bus.HW().ResetAsked();
-        if (reset) { kept.bootInfo.resize(0x58); for (uint32_t i = 0; i < 0x58; i++) kept.bootInfo[i] = bus.Read8(0x100FFFA8u + i); }
-        FinishRun(board, started);
+        if (reset) {
+            // Wii IOS uses this range as ordinary memory. Only IOSU
+            // provides a Cafe boot record for the next reset.
+            kept.bootInfo.clear();
+            if (!bus.CompatWindow()) {
+                kept.bootInfo.resize(0x58);
+                for (uint32_t i = 0; i < 0x58; ++i)
+                    kept.bootInfo[i] = bus.Read8(0x100FFFA8u + i);
+            }
+        }
+        FinishRun(board, started, steps);
         if (cpu.halted) cpu.DumpState();
         host.PowerOff();
         bus.HW().SetAudioCallback(nullptr);
@@ -318,8 +423,8 @@ bool Standby(const Config& cfg, Host& host, Latte::Kept& kept, uint64_t& tb, Pow
 }
 
 int Run(const Config& cfg, Host& host) {
-    pthread_setname_np("Machine");
-    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    host::SetThreadName("Machine");
+    host::SetThreadInteractive();
     Latte::Kept kept;
     PowerCause cause = PowerCause::First;
     uint64_t tb = 0, steps = 0;

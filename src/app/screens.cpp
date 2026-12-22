@@ -107,7 +107,8 @@ void Screens::Present(console::Console* boardOrNone, Window& window) {
         auto& g = bus.HW().Gpu();
         void* tex = (s.enabled && s.primaryAddr) ? g.ScanoutTexture(s.primaryAddr) : nullptr;
         void* ovlTex = (s.ovlEnabled && s.ovlAddr) ? g.ScanoutTexture(s.ovlAddr) : nullptr;
-        // Fast GPU path: primary is a Metal texture AND overlay is either disabled, black (addr 0), or also a Metal texture.
+        // Straight from the renderer: the primary plane is its picture, and the overlay is off, black (address 0) or
+        // also its picture. The window blends the two.
         if (tex && (!s.ovlEnabled || s.ovlAddr == 0 || ovlTex != nullptr)) {
             return {
                 tex, s.width ? s.width : defW, s.height ? s.height : defH, fb.data(),
@@ -121,7 +122,14 @@ void Screens::Present(console::Console* boardOrNone, Window& window) {
     auto& g = bus.HW().Gpu();
     auto tv = g.GetTvSurface();
     auto drc = g.GetDrcSurface();
-    Window::Screen tvScreen = buildScreen(tv, tvFb, 1280u, 720u);
+    Window::Screen tvScreen{};
+    if (bus.CompatWindow()) {
+        uint32_t w = 0, h = 0;
+        if (board.ReadTvPicture(wiiFb_, w, h)) tvScreen = {nullptr, w, h, wiiFb_.data()};
+        else tvScreen.poweredOff = true;
+    } else {
+        tvScreen = buildScreen(tv, tvFb, 1280u, 720u);
+    }
     // The lower pane is the GamePad's own screen. Without the built-in GamePad (none started, or one outside
     // this process) it shows the picture the console puts out for it.
     if (padOn) {
@@ -130,7 +138,14 @@ void Screens::Present(console::Console* boardOrNone, Window& window) {
         window.Present(tvScreen, pad);
         return;
     }
-    Window::Screen drcScreen = buildScreen(drc, drcFb, 854u, 480u);
+    Window::Screen drcScreen{};
+    if (bus.CompatWindow()) {
+        uint32_t w = 0, h = 0;
+        if (board.ReadGamepadPicture(drcFb, w, h)) drcScreen = {nullptr, w, h, drcFb.data()};
+        else drcScreen.poweredOff = true;
+    } else {
+        drcScreen = buildScreen(drc, drcFb, 854u, 480u);
+    }
     window.Present(tvScreen, drcScreen);
 }
 

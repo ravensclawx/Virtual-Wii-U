@@ -5,15 +5,14 @@
 #include <wfslib/wfs_device.h>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
-#include <unistd.h>
+#include "host/posix.h"
 
 namespace provision {
 
 namespace {
 
 // Exact Samsung 32 GB eMMC size (matches console/emmc.cpp and retail 32GB MLC).
-// On APFS/macOS, created as a sparse file via ftruncate so unwritten sectors use 0 disk blocks.
+// Created as a sparse file via ftruncate so unwritten sectors use 0 disk blocks.
 constexpr uint64_t kMlcBytes = 31268536320ull; // 0x747C00000 = 61,071,360 sectors
 constexpr uint32_t kSectorSize = 512;
 constexpr uint32_t kLog2Sector = 9;
@@ -75,6 +74,7 @@ bool WfsMlcBuilder::Create(const std::string& path, const std::array<uint8_t, 16
         error = "Cannot create MLC image: " + path;
         return false;
     }
+    host::MakeSparse(fd);   // NTFS: unwritten sectors take no space
     if (::ftruncate(fd, off_t(kMlcBytes)) != 0) {
         ::close(fd);
         error = "Failed sizing sparse MLC image";

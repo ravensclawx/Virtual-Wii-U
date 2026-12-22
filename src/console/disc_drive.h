@@ -21,6 +21,9 @@ namespace console {
 //               for the session (below).
 //   F2 nn       start, stop, load, eject; F4 test unit ready; F6, FB set-up commands.
 //   F3 ...      reads; they need a disc.
+//   E8, DA, ED  a Wii disc: E8 is the Wii drive's read (A8) as a packet (byte 3 0x40: the disc's ID; bytes 4..7
+//               where, in units of four bytes; bytes 8..11 how many bytes), its data not under the session key;
+//               DA the burst cutting area (64 bytes); ED 32 bytes after each read (IOSU 0x1073b4c8, 0x107bea80).
 // The key: every console is paired with its drive. The console keeps the drive key in its SEEPROM (0x80,
 // encrypted with a key in its OTP at 0xA0); the drive has its own copy, which this model takes from there.
 // The exchange (IOSU 0x10739bf0): the drive gives 32 bytes A; the console answers with the last block of
@@ -36,7 +39,12 @@ namespace console {
 // it (the image's name with .key, or game.key: 16 bytes, or 32 hexadecimal digits).
 // Seen working: a retail .wux image accepted by the Wii U Menu and launched into the title. ASSUMPTIONS in it:
 // the drive is ready at once; the disc's serial number is zeros; the EJECT button works the drive directly
-// (IOSU sends no eject command for it); Wii discs are not taken.
+// (IOSU sends no eject command for it).
+// A Wii disc is a plain image of the whole disc (.iso), told by the word 0x5D1C9EA3 at 0x18; it needs no key file.
+// Seen with a made-up, unsigned image: IOSU reads its ID and header and the Wii U Menu shows the Wii disc icon; in Wii
+// mode (latte.cpp, WriteWiiDi) IOS reads the ID, the partition table, the region block and the ticket, and the Disc
+// Channel then says "Unable to read the disc", as it must for a ticket Nintendo did not sign. NOT SEEN: a real Wii
+// disc. ASSUMPTIONS: the burst cutting area is zeros; what ED's 32 bytes hold (sense data here).
 struct DiscSlot;
 DiscSlot& TheDiscSlot();
 // What the person does at the slot, from the host's side at any time: a disc pushed in, or EJECT.
@@ -69,6 +77,8 @@ public:
     void PairWith(const uint8_t* otp, const uint8_t* seeprom);
     // The cover signal: true while a disc is in the drive.
     bool DiscIn() const { return image_ != nullptr; }
+    // Key, code and qualifier of the last failure (what request sense would give).
+    uint32_t LastSense() const { return sense_; }
     // Looks at the slot. True once when a disc has just gone in (the drive then signals the console).
     bool SlotChanged();
     ~DiscDrive();
@@ -83,6 +93,7 @@ private:
     uint64_t random_ = 0x9E3779B97F4A7C15ull;
     // The disc
     FILE* image_ = nullptr;
+    bool wii_ = false;                  // the disc is a Wii disc
     uint32_t slotChange_ = 0;
     uint64_t sectors_ = 0;
     std::vector<uint32_t> index_;       // .wux: which stored sector each sector of the disc is
@@ -92,6 +103,7 @@ private:
     bool Open(const std::string& file);
     void Close();
     bool ReadSectors(uint64_t first, uint32_t count, std::vector<uint8_t>& to);
+    bool ReadBytes(uint64_t at, uint32_t size, std::vector<uint8_t>& to);   // a Wii disc (a plain image)
     void Random(uint8_t* to, int n);
     Answer Fail(uint32_t sense);
 };

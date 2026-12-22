@@ -134,8 +134,14 @@ public:
 
     // Timebase & Decrementer
     uint64_t tb = 0;
+    // The RTC can set the guest timebase to a calendar epoch. Those writes
+    // do not advance timers, audio DMA, or any other device on the board.
+    uint64_t tbOrigin = 0;
+    uint64_t ElapsedTicks() const { return tb - tbOrigin; }
+    std::atomic<uint64_t>* sharedTb = nullptr; // board-wide Espresso 62.15625 MHz TB clock shared across all 3 cores
     uint32_t dec = 0xFFFFFFFFu;
     bool     decPending = false;
+    bool     tbWritten = false;              // set on mtspr 284/285 (mttbl/mttbu)
     std::atomic<bool> iciPending{false};     // another core has raised an inter-core interrupt for this one
     // The last exception this core took was the Cafe OS idle thread's kernel call (sc r0=0x2C00) and it has
     // not returned anywhere else since: the core is only spinning, waiting for work.
@@ -147,15 +153,27 @@ public:
     // Guest timebase runs at 1 tick per TbDivider() executed instructions
     // (real Espresso: 1.243 GHz core / 62.15 MHz timebase ~= 20).
     static uint32_t TbDivider();
+    inline uint64_t ReadTimeBase() const {
+        uint64_t t = tb;
+        if (sharedTb) {
+            uint64_t s = sharedTb->load(std::memory_order_acquire);
+            while (t > s && !sharedTb->compare_exchange_weak(s, t, std::memory_order_acq_rel, std::memory_order_acquire)) {}
+            if (s > t) t = s;
+        }
+        return t;
+    }
+    inline void AdvanceTicks(uint64_t ticks) {
+        if (!ticks) return;
+        tb += ticks;
+        uint32_t prevDec = dec;
+        dec -= uint32_t(ticks);
+        if ((prevDec & 0x80000000u) == 0 && (dec & 0x80000000u) != 0) decPending = true;
+    }
     inline void AdvanceTime(uint32_t instrs) {
         uint32_t div = TbDivider();
         uint32_t ticks = instrs;
         if (div > 1u) { tbFrac += instrs; ticks = tbFrac / div; tbFrac -= ticks * div; }
-        if (!ticks) return;
-        tb += ticks;
-        uint32_t prevDec = dec;
-        dec -= ticks;
-        if ((prevDec & 0x80000000u) == 0 && (dec & 0x80000000u) != 0) decPending = true;
+        AdvanceTicks(ticks);
     }
 
     // Atomic reservation (lwarx / stwcx.)
@@ -221,6 +239,7 @@ public:
     uint64_t jitBatSig = 0;
     uint32_t jitCodeEpoch = 0;
     int32_t  jitMark = 0;          // instruction budget at the last guest-time sync
+    uint32_t jitFail = 0;          // set by a JIT helper when the access raised an exception
     uint32_t jitSeenEpoch = 0;
     uint32_t jitSeenMsr = 0xFFFFFFFFu;
     uint32_t jitSpace = 0;

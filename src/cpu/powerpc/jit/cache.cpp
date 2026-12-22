@@ -1,5 +1,11 @@
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "cpu/powerpc/jit/state.h"
+#include <xbyak/xbyak_util.h>
+#if defined(_WIN32)
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#endif
 
 namespace espresso {
 namespace jit {
@@ -10,95 +16,6 @@ State* S = nullptr;
 // ---------------------------------------------------------------------------------------------
 // Code cache management
 // ---------------------------------------------------------------------------------------------
-// Emits the trampolines at the start of arena `arena` and points the state at them: blocks translated
-// from here on use this copy.
-void EmitTrampolines(uint32_t arena) {
-    Emitter e;
-    e.p = S->base + size_t(arena) * kArenaWords;
-    S->arena = arena;
-    S->arenaEnd = (arena + 1u < kArenas) ? e.p + kArenaWords : S->limit;
-    // int32_t enter(void* gprBase, void* fn, int32_t budgetMinus1)
-    S->enter = reinterpret_cast<int32_t (*)(void*, void*, int32_t)>(e.p);
-    e.stp_pre(29, 30, SP, -96);
-    e.addix(29, SP, 0);
-    e.stp(19, 20, SP, 16);
-    e.stp(21, 22, SP, 32);
-    e.stp(23, 24, SP, 48);
-    e.stp(25, 26, SP, 64);
-    e.stp(27, 28, SP, 80);
-    e.movx(19, 0);
-    e.mov(20, 2);
-    e.ldrx(21, 19, GOFF(jitTlb));
-    e.addix(6, 19, GOFF(jitSegKey));
-    e.ldrx(7, 19, GOFF(reserveMaskPtr));
-    e.ldrx(8, 19, GOFF(jitFastMap));
-    e.w(kMovNoStackPage);
-    e.br(1);
-    S->exit = e.p;
-    e.mov(0, 20);
-    e.ldp(19, 20, SP, 16);
-    e.ldp(21, 22, SP, 32);
-    e.ldp(23, 24, SP, 48);
-    e.ldp(25, 26, SP, 64);
-    e.ldp(27, 28, SP, 80);
-    e.ldp_post(29, 30, SP, 96);
-    e.ret();
-    S->exitStorePc = e.p;
-    e.str(0, 19, GOFF(pc));
-    e.bto(S->exit);
-    // dispatch: w0 = guest pc
-    S->dispatch = e.p;
-    e.str(0, 19, GOFF(pc));
-    e.lsr(17, 0, 28);
-    e.addix(16, 19, GOFF(jitSegKey));
-    e.ldr_lsl2(3, 16, 17);
-    e.ldrx(16, 19, GOFF(jitFastMap));
-    e.ubfx(17, 0, 2, kFastBits);
-    e.addx(16, 16, 17, 4);
-    e.ldpw(1, 2, 16, 0);
-    e.cmp(1, 0);
-    e.ccmp(2, 3, 0, EQ);
-    e.bcond(NE, S->exit - e.p);
-    e.ldrx(16, 16, 8);
-    e.br(16);
-    // C++ call thunks: preserve the caller-saved half of the register cache, pass the core pointer
-    void* fns[T_NUM] = {
-        reinterpret_cast<void*>(&SlowRead<1>), reinterpret_cast<void*>(&SlowRead<2>),
-        reinterpret_cast<void*>(&SlowRead<4>), reinterpret_cast<void*>(&SlowRead<8>),
-        reinterpret_cast<void*>(&SlowWrite<1>), reinterpret_cast<void*>(&SlowWrite<2>),
-        reinterpret_cast<void*>(&SlowWrite<4>), reinterpret_cast<void*>(&SlowWrite<8>),
-        reinterpret_cast<void*>(&Fallback), reinterpret_cast<void*>(&FallbackTimed),
-        reinterpret_cast<void*>(&FallbackMsr), reinterpret_cast<void*>(&Lwarx),
-        reinterpret_cast<void*>(&Stwcx), reinterpret_cast<void*>(&Dcbz),
-        reinterpret_cast<void*>(&PsqSlow),
-    };
-    const uint32_t goff = uint32_t(offsetof(EspressoCore, gpr));
-    for (int i = 0; i < T_NUM; i++) {
-        S->thunk[i] = e.p;
-        e.stp_pre(29, 30, SP, -80);
-        e.stp(9, 10, SP, 16);
-        e.stp(11, 12, SP, 32);
-        e.stp(13, 14, SP, 48);
-        e.strx(15, SP, 64);
-        e.subix(0, 19, goff >> 12, 1);
-        if (goff & 0xFFFu) e.subix(0, 0, goff & 0xFFFu);
-        e.movi64(16, uint64_t(reinterpret_cast<uintptr_t>(fns[i])));
-        e.blr(16);
-        e.ldp(9, 10, SP, 16);
-        e.ldp(11, 12, SP, 32);
-        e.ldp(13, 14, SP, 48);
-        e.ldrx(15, SP, 64);
-        e.addix(6, 19, GOFF(jitSegKey)); // x6-x8 are caller-saved
-        e.ldrx(7, 19, GOFF(reserveMaskPtr));
-        e.ldrx(8, 19, GOFF(jitFastMap));
-        e.w(kMovNoStackPage);
-        e.ldp_post(29, 30, SP, 80);
-        e.ret();
-    }
-    S->codeStart = e.p;
-    S->cur = e.p;
-}
-
 bool Init() {
     static State st;
     S = &st;
@@ -106,15 +23,22 @@ bool Init() {
     static_assert((offsetof(EspressoCore, gpr) & 7u) == 0);
     static_assert((offsetof(EspressoCore, jitTlb) & 7u) == 0 && (offsetof(EspressoCore, jitFastMap) & 7u) == 0);
     static_assert((offsetof(EspressoCore, reserveMaskPtr) & 7u) == 0);
-    static_assert(GOFF(jitSegKey) < 4096u);
     static_assert((offsetof(EspressoCore, fpr) & 7u) == 0 && (offsetof(EspressoCore, ps1) & 7u) == 0);
-    void* mem = mmap(nullptr, kCodeSize, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANON | MAP_JIT, -1, 0);
+    static_assert((offsetof(EspressoCore, tb) & 7u) == 0);
+    static_assert((offsetof(EspressoCore, sharedTb) & 7u) == 0);
+    // One region, so every jump and call between blocks and trampolines is a rel32.
+#if defined(_WIN32)
+    void* mem = VirtualAlloc(nullptr, kCodeSize, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+    if (!mem) {
+#else
+    void* mem = mmap(nullptr, kCodeSize, PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (mem == MAP_FAILED) {
+#endif
         std::printf("[JIT] could not map executable memory; using the interpreter\n");
         return false;
     }
-    st.base = static_cast<uint32_t*>(mem);
-    st.limit = st.base + (kCodeSize - kCodeGuard) / 4u;
+    st.base = static_cast<uint8_t*>(mem);
+    st.limit = st.base + kCodeSize - kBlockRoom;
     for (auto& f : st.fast) {
         f = static_cast<FastEntry*>(std::malloc(sizeof(FastEntry) << kFastBits));
         std::memset(f, 0xFF, sizeof(FastEntry) << kFastBits);
@@ -122,16 +46,14 @@ bool Init() {
     st.htabEaBits.assign((1u << 20) / 64u, 0);
     st.tbDiv = EspressoCore::TbDivider();
     std::memset(st.ctxCacheKey, 0xFF, sizeof(st.ctxCacheKey));
-    static_assert((offsetof(EspressoCore, tb) & 7u) == 0);
     st.stats = debug::Value("jit.stats") != nullptr;
     if (st.stats) st.fbHist.assign(64u << 10, 0);
-    st.countRuns = debug::Value("jit.counts") != nullptr;
-    pthread_jit_write_protect_np(0);
-    EmitTrampolines(0);
-    pthread_jit_write_protect_np(1);
-    sys_icache_invalidate(st.base, size_t(reinterpret_cast<uint8_t*>(st.cur) - reinterpret_cast<uint8_t*>(st.base)));
+    st.fma = Xbyak::util::Cpu().has(Xbyak::util::Cpu::tFMA) && !debug::Value("jit.nofma");
+    st.regCache = !debug::Value("jit.nocache");
+    EmitTrampolines();
     st.ok = true;
-    std::printf("[JIT] Espresso arm64 recompiler ready (%zu MiB code cache)\n", kCodeSize >> 20);
+    std::printf("[JIT] Espresso x86-64 recompiler ready (%zu MiB code cache, multiply-adds %s)\n", kCodeSize >> 20,
+                st.fma ? "inline (FMA3)" : "in the interpreter (no FMA3)");
     return true;
 }
 
@@ -160,18 +82,12 @@ void DoFlush() {
         S->pending.clear();
         S->codeLines.clear();
     }
-    S->queue.clear(); S->queued.clear(); S->nQueued.store(0);
     for (auto* f : S->fast) std::memset(f, 0xFF, sizeof(FastEntry) << kFastBits);
     for (auto* w : S->warm) if (w) std::memset(w, 0xFF, sizeof(State::WarmSlotT) << kWarmBits);
+    for (auto& w : S->codePageBits) w.store(0, std::memory_order_relaxed);
     std::fill(S->htabEaBits.begin(), S->htabEaBits.end(), 0);
-    if (S->arena != 0) { // back to the first arena and its trampolines (never called while code memory is writable)
-        pthread_jit_write_protect_np(0);
-        EmitTrampolines(0);
-        pthread_jit_write_protect_np(1);
-        sys_icache_invalidate(S->base, size_t(reinterpret_cast<uint8_t*>(S->codeStart) - reinterpret_cast<uint8_t*>(S->base)));
-    }
     S->cur = S->codeStart;
-    S->hotEnd = S->cold = S->coldEnd = S->chunkMiss = nullptr;
+    S->dropWriteTlbs = false;
     S->flushPending = false;
     S->nFlushes++;
 }
@@ -215,7 +131,6 @@ uint32_t InternSpace(EspressoCore& c) {
             m.clear();
         }
         std::memset(S->ctxCacheKey, 0xFF, sizeof(S->ctxCacheKey));
-        S->queue.clear(); S->queued.clear(); S->nQueued.store(0); // their keys name spaces of the old table
         S->gen++;
         S->nSpaceResets++;
     }
@@ -347,7 +262,6 @@ void Refresh(EspressoCore& c) {
 // DoFlush clears all reverse references.
 void RetireLine(std::unordered_map<const uint8_t*, State::CodeLine>::iterator it) {
     const auto& line = it->second;
-    pthread_jit_write_protect_np(0);
     for (const auto& user : line.users) {
         auto block = S->blocks.find(user.key);
         // Other lines may still reference an older generation of this block.
@@ -357,12 +271,11 @@ void RetireLine(std::unordered_map<const uint8_t*, State::CodeLine>::iterator it
             auto& fast = f[(uint32_t(user.key) >> 2) & ((1u << kFastBits) - 1u)];
             if (fast.fn == user.entry) fast = {~0u, ~0u, nullptr};
         }
-        Emitter redirect;
-        redirect.p = user.entry;
-        redirect.bto(user.exitStub);
-        sys_icache_invalidate(user.entry, 4);
+        // jmp exitStub over the start of the entry (whose first instructions are longer than five bytes).
+        user.entry[0] = 0xE9;
+        const int32_t rel = int32_t(user.exitStub - (user.entry + 5));
+        std::memcpy(user.entry + 1, &rel, 4);
     }
-    pthread_jit_write_protect_np(1);
     S->codeLines.erase(it);
 }
 
@@ -375,18 +288,14 @@ namespace jit {
 
 using namespace detail;
 
-void NotifyIcbi(EspressoCore* core, uint32_t ea) {
-    if (!S || !S->ok) return;
-    uint32_t pa = 0;
-    core->probeOnly = true;
-    bool ok = core->Translate(ea, false, false, pa);
-    core->probeOnly = false;
-    if (!ok) return;
-    const auto* bytes = core->GetBus().GetPpcPhysPtr(pa & ~31u, 32);
+static void InvalidateCodeLine(const uint8_t* bytes, bool isIcbi) {
+    if (!S || !S->ok || !bytes) return;
+    const uint32_t bit = uint32_t((reinterpret_cast<uintptr_t>(bytes) >> 12) & (State::kCodePageBits - 1u));
+    if ((S->codePageBits[bit >> 6].load(std::memory_order_acquire) & (1ull << (bit & 63u))) == 0) return;
     Locked g;
     auto it = S->codeLines.find(bytes);
     if (it == S->codeLines.end()) return;
-    ++S->icbiHits;
+    if (isIcbi) ++S->icbiHits;
     const auto& line = it->second;
     if (!line.mixed) {
         unsigned mask = line.valid;
@@ -412,6 +321,24 @@ void NotifyIcbi(EspressoCore* core, uint32_t ea) {
     RetireLine(it);
 }
 
+void NotifyCodeWrite(const uint8_t* lineBytes) {
+    InvalidateCodeLine(lineBytes, false);
+}
+
+void NotifyIcbi(EspressoCore* core, uint32_t ea) {
+    if (!S || !S->ok) return;
+    uint32_t paInstr = 0, paData = 0;
+    core->probeOnly = true;
+    bool okInstr = core->Translate(ea, true, false, paInstr);
+    bool okData = core->Translate(ea, false, false, paData);
+    core->probeOnly = false;
+    auto invalidatePa = [&](uint32_t pa) {
+        InvalidateCodeLine(core->GetBus().GetPpcPhysPtr(pa & ~31u, 32), true);
+    };
+    if (okInstr) invalidatePa(paInstr);
+    if (okData && (!okInstr || (paData & ~31u) != (paInstr & ~31u))) invalidatePa(paData);
+}
+
 void NotifyTlbie(EspressoCore* core, uint32_t ea) {
     if (!S || !S->ok) return;
     Locked g;
@@ -429,14 +356,6 @@ void NotifyTlbie(EspressoCore* core, uint32_t ea) {
             S->tlbieBase[id] += 2048u;
         }
         if (curLive) { DropRange(cur, first); TlbSeen(cur) = S->tlbieBase[id] + log.size(); }
-    }
-    // A request for a page in the range was made under the old mapping.
-    for (auto it = S->queue.begin(); it != S->queue.end();) {
-        if (uint32_t((it->pc >> 12) - first) < 32u) {
-            S->queued.erase(Key64(it->pc, it->key));
-            S->nQueued.fetch_sub(1);
-            it = S->queue.erase(it);
-        } else ++it;
     }
     for (uint32_t i = 0; i < 32; i++) {
         if (TestBit(S->htabEaBits, first + i)) { S->flushPending.store(true); S->flushWhy = "tlbie on a translated page"; break; }

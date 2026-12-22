@@ -1,7 +1,8 @@
 // The console's board: the dumps loaded into the chips, the chips wired to each other, power-on and power-off.
-// The processors on it are run by console/scheduler.h. The program that hosts the board (the Mac application)
+// The processors on it are run by console/scheduler.h. The program that hosts the board (the application)
 // is known here only as a Host.
 #pragma once
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -22,9 +23,10 @@ struct Config {
     GamepadMode gamepad = GamepadMode::BuiltIn;
     std::string airAddress = "127.0.0.1";   // External: where the access point's end of the air listens (UDP)
     int airPort = 50320;
-    uint32_t usbWifiLocation = 0;     // UsbWifi: IOKit USB locationID (0 = auto-pick first supported adapter)
+    uint32_t usbWifiLocation = 0;     // UsbWifi: USB location id (0 = auto-pick first supported adapter)
     double padOnAfter = 2.0;          // BuiltIn: the GamePad is switched on this many seconds after the console
     bool tvSurround = false;          // the television says (EDID) that it takes six-channel sound
+    bool customNetwork = false;       // redirect online services to local Virtual Nintendo Network (127.0.0.1)
     bool startInStandby = false;      // begin in stand-by (red POWER lamp) until woken by POWER, GamePad, or controller
 };
 
@@ -32,6 +34,8 @@ struct Config {
 class Host {
 public:
     virtual ~Host() = default;
+    virtual void StorageOpenFailed(const char* image) = 0;
+    virtual void MissingBootKey(const char* file) = 0;
 
     // The console's power has come on: the board is wired and about to run; it stays valid until PowerOff. True:
     // the host has a loudspeaker for the television's sound and takes it through TvSound. A console that goes
@@ -67,6 +71,7 @@ public:
     Bus& bus;
     Starbuck& starbuck;
     espresso::EspressoCore* const* espresso;   // the three cores
+    std::atomic<uint64_t> sharedTb{0};         // shared Espresso 62.15625 MHz timebase across all 3 cores
 
     // Espresso resets its counters on a warm boot. Host pacing, input and performance counters need a
     // continuous clock across those resets.

@@ -24,7 +24,7 @@ namespace console {
 // it (Kept), and from one run of the emulator to the next in a file beside the console's other chips' contents
 // (rtc_memory.bin).
 //
-// The seconds counter counts with the Mac's clock, also while the emulator is not running, as the battery keeps
+// The seconds counter counts with the host's clock, also while the emulator is not running, as the battery keeps
 // the real one counting. It starts from 0 the first time it is read (a chip whose battery was just put in); the
 // console adds its own offset to it, so the date is set once in System Settings and then stays right.
 // ASSUMPTION: writing the counter sets it.
@@ -37,7 +37,7 @@ public:
     // POFF_EXE was written: the chip has taken the console's power away.
     bool PowerOffAsked() const { return off_.load(std::memory_order_relaxed); }
 
-    // `counterBase`: the counter is the Mac's time in seconds plus this, once `counting`.
+    // `counterBase`: the counter is the host's time in seconds plus this, once `counting`.
     struct Kept { std::unordered_map<uint32_t, uint32_t> regs; int64_t counterBase = 0; bool counting = false; bool valid = false; };
     Kept kept;
     // Where the chip's contents are kept between runs; read now if the file is there.

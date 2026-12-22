@@ -74,12 +74,16 @@ public:
         if (dev == 0x38) {
             if (reg == 0x94 || reg == 0x96) {
                 control_[reg] &= ~value;
-                if (!control_[reg]) control_[0x90] &= ~(1u << (reg - 0x90));
+                if (!(control_[reg] & control_[reg + 8])) control_[0x90] &= ~(1u << (reg - 0x90));
                 return false;
             }
             control_[reg] = value;
             if (reg == 0x11 && (value & 0x80)) {
                 // The driver arms bank 6 before requesting a video change.
+                // The TV driver polls bits 4 and 2 after command 0x95
+                // even with only 0x81 enabled for interrupts. Assume the
+                // polled mode-change status latches with the interrupt.
+                if (value == 0x95) control_[0x96] |= 0x14;
                 return Complete(6, 0x81);
             }
         } else if (dev == 0x3d) {

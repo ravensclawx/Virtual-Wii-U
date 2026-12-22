@@ -14,7 +14,7 @@
 // the address is made up; the camera's settings are stored and not used. The acceleration sensor and a Nunchuk
 // are modelled as numbers given from the host's side (their calibration blocks are typical public values, not
 // read from a real one); there is no Motion Plus (the console checks a Motion Plus is genuine, and nothing here
-// can answer that), and the interleaved reports 0x3E and 0x3F are not given (0x30 instead).
+// can answer that). Full IR reports approximate spot size and intensity.
 #include <atomic>
 #include <string>
 #include "console/bluetooth.h"
@@ -22,9 +22,11 @@
 namespace remote {
 
 // What the person holding it does; set from the host's side at any time.
+enum class Extension { None, Nunchuk, Classic, ClassicPro };
 struct Hands {
     std::atomic<uint32_t> buttons{0};      // kLeft .. kHome
     std::atomic<int> pointX{-1}, pointY{-1}; // where on the screen it points, in thousandths; -1: away from it
+    std::atomic<bool> wiiTv{false}; // host pointer calibration for the Wii video output
     std::atomic<bool> atGamePad{false};    // the screen it points at is the GamePad's, not the television's
     // The world around it: the GamePad's Sensor Bar lights are lit (set by the program from the GamePad).
     std::atomic<bool> gamePadLights{false};
@@ -39,7 +41,8 @@ struct Hands {
     std::atomic<int> ax{0}, ay{0}, az{1000};
     // A Nunchuk in its extension port: its stick (thousandths, up positive), its acceleration as above in its own
     // axes, and its C and Z buttons (kC, kZ among `buttons`).
-    std::atomic<bool> nunchuk{false};
+    std::atomic<Extension> extension{Extension::None};
+    std::atomic<int> lt{0}, rt{0}; // Classic Controller trigger travel, 0..1000
     std::atomic<int> nx{0}, ny{0}, nax{0}, nay{0}, naz{1000};
 };
 enum class Kind { Remote, Pro };
@@ -75,7 +78,7 @@ class WiiRemote : public console::BtPeer {
 public:
     explicit WiiRemote(Kind kind = Kind::Remote);
     void LoadMemory(const std::string& file);
-    // The tables of the extension cipher. Without them a Pro Controller stays off.
+    // The tables of the extension cipher (tools/extension_cipher.py). Without them a Pro Controller stays off.
     void LoadCipher(const std::string& file);
 
     console::BtAddress Address() const override { return { uint8_t(pro_ ? 0x22 : 0x21), 0x43, 0x65, 0x17, 0x1E, 0x00 }; }
@@ -90,6 +93,7 @@ public:
     bool KeyFor(const console::BtAddress& host, console::BtKey& key) const override;
     void LinkUp(console::BtRadio& radio, const console::BtAddress& host, bool pagedByDevice) override;
     void LinkDown() override;
+    void RadioRestarted();
     void FromHost(const std::vector<uint8_t>& frame) override;
     void Millisecond(console::BtRadio& radio) override;
 
@@ -100,6 +104,7 @@ private:
     Channel channels_[4];
     uint8_t nextId_ = 1;
     uint32_t syncMs_ = 0, reportMs_ = 0;
+    uint32_t recentLinkMs_ = 0, retryMs_ = 0;
     // What the remote keeps: the console it belongs to, and its memory chip.
     bool paired_ = false;
     console::BtAddress host_{};
@@ -111,9 +116,11 @@ private:
     uint8_t extension_[0x100] = {};         // the Pro Controller's built-in "extension" registers
     int sentX_ = -1, sentY_ = -1;
     uint32_t sentSticks_ = 0;
-    bool nunchukIn_ = false;                // the Nunchuk as the remote last saw it
+    Extension port_ = Extension::None;
+    bool Classic() const { return port_ == Extension::Classic || port_ == Extension::ClassicPro; }
+    void SampleClassic();
     bool paused_ = false;                   // an extension came or went: no data reports until the console sets a mode
-    void PlugNunchuk(bool in);
+    void Plug(Extension device);
     uint32_t Moved() const;
     Hands& hands_;
     Feedback& feedback_;
@@ -124,6 +131,7 @@ private:
     void Encrypt(uint8_t* data, size_t n, uint32_t address) const;
     std::string file_;
     // HID
+    bool secondHalf_ = false;
     uint8_t mode_ = 0x30, leds_ = 0;
     bool continuous_ = false, cameraOn_ = false, changed_ = true;
     uint32_t sentButtons_ = 0;

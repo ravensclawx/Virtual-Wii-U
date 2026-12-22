@@ -31,7 +31,7 @@
 //     the first picture after a start is an IDR picture, the others P pictures. This is the format of the
 //     user's cemu-gamepad / wup-homebrew work, and what Virtual-Wii-U's DRH encoder model sends.
 //
-// The decoding itself is done by the Mac (VideoToolbox): a parameter set and a slice header are put in front of
+// The decoding itself is done by the host (FFmpeg): a parameter set and a slice header are put in front of
 // each picture's data. The picture store in the GamePad's memory is not written: nothing reads it.
 // The picture shown changes when the display's scan reaches the line in the LCD's +0xF8 (lcd.cpp).
 //

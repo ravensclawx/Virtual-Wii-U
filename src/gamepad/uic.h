@@ -16,7 +16,7 @@
 // parameter 1, by the Wi-Fi chip's wake line with start parameter 0; after "01 04" (off) POWER starts mode 0.
 // The firmware itself leaves mode 14 for mode 0 when it finds nothing to do there. Command 0x18 answers 0.
 //
-// ASSUMPTIONS: the version it reports is taken from the flash's contents (the firmware
+// ASSUMPTIONS (PHILOSOPHY.md rule 6): the version it reports is taken from the flash's contents (the firmware
 // reprograms a UIC that reports another); its state at start; the settings memory when no dump exists; a
 // battery level set by hand (the GamePad menu; pad.uic.battery). The motion sensors and the touch pressure are raw values set by hand.
 #include "gamepad/services.h"

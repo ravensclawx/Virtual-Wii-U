@@ -1,4 +1,4 @@
-// The two boot stand-ins: code that runs before the software in the dumps and is not
+// The two boot stand-ins (PHILOSOPHY.md rule 6): code that runs before the software in the dumps and is not
 // itself among them, or is not run.
 #pragma once
 #include <cstdint>
@@ -29,14 +29,15 @@ namespace console { class Bus; }
 // is not known; with it set after a stand-by the system software looked for font data in memory that a console
 // without power had not kept, so it stays clear.
 enum class PowerCause { First, PowerButton, Timer, Gamepad, Bluetooth, Reset };
-// After a reset the boot record is the one left in memory (`kept`, 0x58 bytes), not a new one.
+// After a Cafe reset the boot chain reuses the IOSU record (`kept`, 0x58 bytes). Wii IOS has no Cafe record.
 bool StarbuckBootChain(console::Bus& bus, uint32_t& outEntry, PowerCause cause = PowerCause::First,
                        const std::vector<uint8_t>* kept = nullptr);
 
-// STAND-IN for the Espresso's boot ROM: the ROM inside the main processor is not among the
+// STAND-IN for the Espresso's boot ROM (PHILOSOPHY.md rule 6): the ROM inside the main processor is not among the
 // dumps. What it does when the security processor releases the main processor from reset is done here in its
 // place: the system software has put the encrypted kernel image at 0x08000000; the image is decrypted with the
 // console's key (espresso_ancast.key), checked against the hash in its header, and left in memory for the cores
 // to start at 0x08000100.
-// `consoleDir` holds the key or the decrypted image. True when the kernel is in memory and the cores may start.
-bool EspressoBootRom(console::Bus& bus, const std::string& consoleDir);
+// Wii mode uses the image at 0x01330000 and vwii_ancast.key. On success entry points at the
+// decrypted body. The header hash checks image integrity and does not authenticate the key.
+bool EspressoBootRom(console::Bus& bus, const std::string& consoleDir, uint32_t& entry, const char*& missingKey);

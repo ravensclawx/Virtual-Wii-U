@@ -2,7 +2,7 @@
 // The GamePad's Wi-Fi chip, a Broadcom BCM4319: the SDIO card in the slot of the system chip's SD host
 // controller (soc/sd_host.h).
 //
-// STAND-IN, at the chip's SDIO interface. The real chip runs its own firmware (the WIFI
+// STAND-IN (PHILOSOPHY.md rule 6), at the chip's SDIO interface. The real chip runs its own firmware (the WIFI
 // partition of the flash), which the host loads into the chip's memory. That processor is not run: once the
 // host lets it out of reset, the answers of its firmware to the control messages (SDPCM/CDC) are written by
 // hand, well enough for the host's driver to bring the interface up. It scans and joins through the air

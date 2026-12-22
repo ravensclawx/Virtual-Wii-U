@@ -4,7 +4,7 @@
 // block erase, three- and four-byte addresses. A command begins when the chip is selected and ends when it is
 // let go.
 //
-// ASSUMPTIONS: the chip is never busy (a program or an erase is done at once); which
+// ASSUMPTIONS (PHILOSOPHY.md rule 6): the chip is never busy (a program or an erase is done at once); which
 // part each device carries is given by the device.
 #include "soc/spi_device.h"
 #include <cstdint>

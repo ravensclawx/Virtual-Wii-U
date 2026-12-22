@@ -29,7 +29,7 @@ DiscDrive::~DiscDrive() { Close(); }
 
 void DiscDrive::Close() {
     if (image_) std::fclose(image_);
-    image_ = nullptr; index_.clear(); sectors_ = 0;
+    image_ = nullptr; index_.clear(); sectors_ = 0; wii_ = false;
 }
 
 bool DiscDrive::Open(const std::string& file) {
@@ -62,8 +62,15 @@ bool DiscDrive::Open(const std::string& file) {
     image_ = f; index_ = std::move(index); dataAt_ = dataAt; sectors_ = sectors;
     // A Wii U disc starts with its product code, "WUP-".
     std::vector<uint8_t> first;
-    if (!ReadSectors(0, 1, first) || std::memcmp(first.data(), "WUP-", 4) != 0) {
-        std::printf("[ODD] %s is not the image of a Wii U disc\n", file.c_str());
+    const bool read = ReadSectors(0, 1, first);
+    // A Wii disc has this word at 0x18 of its first sector. It carries its own keys: nothing beside it is needed.
+    if (read && index_.empty() && first[0x18] == 0x5D && first[0x19] == 0x1C && first[0x1A] == 0x9E && first[0x1B] == 0xA3) {
+        wii_ = true;
+        std::printf("[ODD] a Wii disc is in the drive: %.6s, %llu sectors\n", reinterpret_cast<const char*>(first.data()), static_cast<unsigned long long>(sectors_));
+        return true;
+    }
+    if (!read || std::memcmp(first.data(), "WUP-", 4) != 0) {
+        std::printf("[ODD] %s is not the image of a Wii U or Wii disc\n", file.c_str());
         Close();
         return false;
     }
@@ -111,6 +118,12 @@ bool DiscDrive::ReadSectors(uint64_t first, uint32_t count, std::vector<uint8_t>
     return true;
 }
 
+bool DiscDrive::ReadBytes(uint64_t at, uint32_t size, std::vector<uint8_t>& to) {
+    if (!image_ || at + size > sectors_ * 0x800u || size > (64u << 20)) return false;
+    to.assign(size, 0);
+    return fseeko(image_, off_t(at), SEEK_SET) == 0 && std::fread(to.data(), 1, size, image_) == size;
+}
+
 bool DiscDrive::SlotChanged() {
     uint32_t change = 0;
     const std::string file = TheDiscSlot().Current(change);
@@ -155,7 +168,7 @@ DiscDrive::Answer DiscDrive::Command(const Request& rq) {
     case 0x03: { // request sense
         std::vector<uint8_t> s(32, 0);
         s[0] = 0x70; s[2] = uint8_t(sense_ >> 16); s[7] = 24; s[12] = uint8_t(sense_ >> 8); s[13] = uint8_t(sense_);
-        if (image_) s[18] = 1; // ready, a Wii U disc
+        if (image_) s[18] = wii_ ? 2 : 1; // ready: a Wii U disc, or a Wii disc
         else s[20] = 1;        // no disc
         sense_ = 0;
         give(std::move(s), 32);
@@ -221,8 +234,32 @@ DiscDrive::Answer DiscDrive::Command(const Request& rq) {
         a.data = std::move(d);
         return a;
     }
-    case 0xE8: case 0xDA: case 0xED: // the reads for Wii discs
-        return Fail(image_ ? 0x052000 : kNoDisc);
+    case 0xE8: { // a Wii disc's read, as the Wii's drive takes it (A8): where in units of four bytes, how many bytes.
+        // Byte 3 is 0x40 for the read of the disc's ID. ASSUMPTION: the data goes as it is on the disc, not under
+        // the session key (IOSU finds the disc's ID in it).
+        if (!image_) return Fail(kNoDisc);
+        if (!wii_) return Fail(0x052000);
+        const uint64_t at = uint64_t(uint32_t(rq.cdb[4]) << 24 | uint32_t(rq.cdb[5]) << 16 | uint32_t(rq.cdb[6]) << 8 | rq.cdb[7]) << 2;
+        const uint32_t size = uint32_t(rq.cdb[8]) << 24 | uint32_t(rq.cdb[9]) << 16 | uint32_t(rq.cdb[10]) << 8 | rq.cdb[11];
+        std::vector<uint8_t> d;
+        if (!ReadBytes(at, size, d)) return Fail(0x052100);
+        give(std::move(d), size);
+        return a;
+    }
+    case 0xDA: // a Wii disc's burst cutting area, 64 bytes. ASSUMPTION: zeros (no image holds it).
+        if (!image_) return Fail(kNoDisc);
+        if (!wii_) return Fail(0x052000);
+        give(std::vector<uint8_t>(64, 0), 64);
+        return a;
+    case 0xED: { // sent by IOSU after each read of a Wii disc: it takes 32 bytes and anything else is the "problem with
+        // the disc drive" screen (IOSU 0x107bea80). ASSUMPTION: the bytes are the sense data of that read, laid out as
+        // request sense gives them; IOSU's read (0x1073b4c8) keeps them without looking inside.
+        if (!image_) return Fail(kNoDisc);
+        std::vector<uint8_t> s(32, 0);
+        s[0] = 0x70; s[2] = uint8_t(sense_ >> 16); s[7] = 24; s[12] = uint8_t(sense_ >> 8); s[13] = uint8_t(sense_);
+        give(std::move(s), 32);
+        return a;
+    }
     case 0xE0: // the Wii-style error number of the last failure: 02/3A/00 again
         give({ 0x00, 0x02, 0x3A, 0x00 }, 4);
         return a;

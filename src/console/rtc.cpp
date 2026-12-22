@@ -1,5 +1,5 @@
 #include "console/rtc.h"
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include <cinttypes>
 #include <cstdio>
 #include <cstdlib>

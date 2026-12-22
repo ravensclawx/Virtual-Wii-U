@@ -1,5 +1,5 @@
 // See sound.h.
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "gamepad/sound.h"
 #include "gamepad/i2c.h"
 #include <cmath>

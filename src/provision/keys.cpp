@@ -3,6 +3,7 @@
 #include <cctype>
 #include <cstdio>
 #include <sstream>
+#include <openssl/sha.h>
 
 namespace provision {
 
@@ -37,6 +38,27 @@ std::string ToHex16(const std::array<uint8_t, 16>& key) {
     return s;
 }
 
+bool ParseEspressoBank(const std::string& bank, SystemKeys& keys) {
+    if (bank.size() != 64) return false;
+    // Public retail key fingerprints (WiiUBrew, Encryption keys). The 1024-byte Latte
+    // OTP has a different layout. In particular its offset 0x10 is not an Espresso key.
+    auto matches = [&](size_t offset, const char* fingerprint) {
+        unsigned char digest[SHA_DIGEST_LENGTH];
+        SHA1(reinterpret_cast<const unsigned char*>(bank.data() + offset), 16, digest);
+        constexpr char digits[] = "0123456789abcdef";
+        for (auto b : digest) {
+            if (*fingerprint++ != digits[b >> 4] || *fingerprint++ != digits[b & 15]) return false;
+        }
+        return true;
+    };
+    if (!matches(0, "2ba6f692ddbf0b3cd267e9374fa7dd849e80f8ab") ||
+        !matches(16, "ce3641b2660253f5a7e789db297be2c1585b3054")) return false;
+    std::copy_n(bank.begin(), 16, keys.espressoAncastKey.begin());
+    std::copy_n(bank.begin() + 16, 16, keys.vwiiAncastKey.begin());
+    keys.hasEspresso = keys.hasVwiiAncast = true;
+    return true;
+}
+
 void ParseKeysText(const std::string& text, SystemKeys& keys) {
     std::istringstream in(text);
     std::string line;
@@ -62,7 +84,10 @@ void ParseKeysText(const std::string& text, SystemKeys& keys) {
         if (!ParseHex16(keyPart, val)) continue;
 
         auto has = [&](const char* needle) { return labelPart.find(needle) != std::string::npos; };
-        if (has("espresso") && has("ancast")) {
+        if (has("vwii") && has("ancast")) {
+            keys.vwiiAncastKey = val;
+            keys.hasVwiiAncast = true;
+        } else if (has("espresso") && has("ancast")) {
             keys.espressoAncastKey = val;
             keys.hasEspresso = true;
         } else if ((has("starbuck") || has("iop") || has("iosu") || has("fw")) && has("ancast")) {

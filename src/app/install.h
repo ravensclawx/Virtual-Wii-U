@@ -1,5 +1,6 @@
 #pragma once
 #include <filesystem>
+#include "host/platform.h"
 #include <cstdio>
 #include <cerrno>
 #include <system_error>
@@ -21,7 +22,7 @@ inline std::error_code InstallSystem(const std::filesystem::path& root) {
     if (ec) return ec;
     // Rename the incoming folder first so even a crash cannot leave old saves in staging.
     std::filesystem::rename(staged, backup, ec);
-    if (!ec && renamex_np(backup.c_str(), live.c_str(), RENAME_SWAP) != 0)
+    if (!ec && host::SwapPaths(backup.string().c_str(), live.string().c_str()) != 0)
         ec = std::error_code(errno, std::generic_category());
     return ec;
 }

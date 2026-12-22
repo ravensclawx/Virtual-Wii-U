@@ -7,6 +7,8 @@
 
 #include "ftrees_iterator.h"
 
+#include <limits>
+
 FTreesIterator& FTreesIterator::operator++() {
   assert(!is_end());
   if (is_forward_) {

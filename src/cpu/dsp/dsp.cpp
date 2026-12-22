@@ -1,12 +1,8 @@
-#include "debug/debug.h"
+#include "debug/switches.h"
+#include "host/platform.h"
 #include "cpu/dsp/dsp.h"
 #include <algorithm>
 #include <cstdlib>
-
-#ifdef __APPLE__
-#include <pthread.h>
-#include <pthread/qos.h>
-#endif
 
 #include <chrono>
 #include <cmath>
@@ -37,13 +33,14 @@ void AudEvent(const char* what, uint32_t a, uint32_t b) {
 }
 
 DspCore::DspCore() : iram_(0x1000, 0), dram_(0x10000, 0) {
-    LoadCoefficientRom();
+    LoadCoefficientRom(0x3000);
     thread_ = std::thread([this]() { ThreadMain(); });
 }
 
 DspCore::~DspCore() {
-    { std::lock_guard<std::mutex> lk(mu_); quit_ = true; }
-    cv_.notify_one();
+    // A busy DSP only yields its lock between bursts when a waiter
+    // announces itself. Shutdown must join that queue like reset does.
+    { Guard g(*this); quit_ = true; }
     if (thread_.joinable()) thread_.join();
 }
 
@@ -53,9 +50,7 @@ void DspCore::SetHalted(bool halted) { Guard g(*this); halted_ = halted; }
 // for mail or is stopped. Conversations with the CPU are handshakes (mail, interrupt), so the two sides
 // need no cycle-level lockstep.
 void DspCore::ThreadMain() {
-#ifdef __APPLE__
-    pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0); // keep it on a performance core
-#endif
+    host::SetThreadInteractive();
     JitInit();
     std::unique_lock<std::mutex> lk(mu_);
     bool quickReply = false;
@@ -104,7 +99,7 @@ void DspCore::ThreadMain() {
 // are ordered oldest sample first, and the output position lies between the 2nd and 3rd sample. The
 // tables here are computed (cubic for ratios up to 1, windowed-sinc low-pass for the two downsampling
 // ranges); they are equivalents, not copies of the original ROM.
-void DspCore::LoadCoefficientRom() {
+void DspCore::LoadCoefficientRom(uint16_t base) {
     const double pi = 3.14159265358979323846;
     for (int table = 0; table < 3; table++) {
         const double cutoff = table == 0 ? 1.0 : table == 1 ? 0.75 : 0.5;
@@ -131,7 +126,7 @@ void DspCore::LoadCoefficientRom() {
             for (int k = 0; k < 4; k++) { q[k] = int(std::lround(w[k] * 32768.0)); total += q[k]; if (q[k] > q[biggest]) biggest = k; }
             q[biggest] += 0x8000 - total;
             if (q[biggest] > 0x7FFF) q[biggest] = 0x7FFF;
-            for (int k = 0; k < 4; k++) dram_[0x3000 + table * 0x200 + phase * 4 + k] = uint16_t(int16_t(q[k]));
+            for (int k = 0; k < 4; k++) dram_[base + table * 0x200 + phase * 4 + k] = uint16_t(int16_t(q[k]));
         }
     }
 }
@@ -181,7 +176,7 @@ void DspCore::RomEntry(uint16_t target) {
 }
 
 void DspCore::StartTask(const uint8_t* iram, uint32_t iramBytes, uint32_t iramAddr,
-                        const uint8_t* dram, uint32_t dramBytes, uint32_t dramAddr, uint16_t startPc) {
+                        const uint8_t* dram, uint32_t dramBytes, uint32_t dramAddr, uint16_t startPc, bool wiiMode) {
     Guard g(*this);
     for (uint32_t i = 0; iram && i + 1 < iramBytes; i += 2) {
         uint32_t a = iramAddr + i / 2;
@@ -191,7 +186,9 @@ void DspCore::StartTask(const uint8_t* iram, uint32_t iramBytes, uint32_t iramAd
         uint32_t a = dramAddr + i / 2;
         if (a < 0xFF00u) dram_[a] = uint16_t((dram[i] << 8) | dram[i + 1]);
     }
-    LoadCoefficientRom();
+    // Wii DSP programs read the rate converter tables immediately above 4K words
+    // of data RAM. On Latte that region is still writable RAM.
+    LoadCoefficientRom(wiiMode ? 0x1000 : 0x3000);
     if (startPc >= 0x8000u) { running_ = false; return; }
     for (int i = 0; i < 4; i++) r_[WR0 + i] = 0xFFFF;
     std::memset(sp_, 0, sizeof(sp_));
@@ -555,6 +552,8 @@ void DspCore::HwWrite(uint16_t addr, uint16_t v) {
             if (n++ < 200) std::printf("[DSP] write of register %04x = %04x at pc=%04x\n", addr, v, pc_);
         }
         hw_[a] = v;
+        if (a == 0xBDu && !(v & 0x8000u)) aout_[0].remain = 0;
+        if (a == 0xC8u && !(v & 0x8000u)) aout_[1].remain = 0;
         return;
     }
 }

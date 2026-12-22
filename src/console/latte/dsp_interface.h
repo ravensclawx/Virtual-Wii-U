@@ -33,16 +33,21 @@ public:
 
     uint32_t Read32(uint32_t paddr);
     void Write32(uint32_t paddr, uint32_t val);
-    // DSP -> CPU mailbox low half was read: the mail is taken.
-    void ConsumeMail() { if (dsp_.Running()) dsp_.CpuReadMail(); }
+    void SetAramCountHigh(uint16_t high) { aramCount_ = uint32_t(high & 0x83FFu) << 16; }
+    // Reading the low half consumes the message.
+    void ConsumeMail() { if (dsp_.Running()) dsp_.CpuReadMail(); else bootMail_ = false; }
 
     // Time moves on by `cycles` ticks of Latte's timer (1.8984375 MHz).
     void Tick(uint32_t cycles);
+    void SetWiiDmaRate32(bool enabled) {
+        if (enabled != wiiRate32_) wiiHistory_.fill(0);
+        wiiRate32_ = enabled;
+    }
 
     // The interrupt line to the Espresso cores: called whenever a status or mask bit changed; IrqLine is its level.
     std::function<void()> irqChanged;
     bool IrqLine() const {
-        return (dspInt_ && (dspCsr_ & 0x100u)) || (aidInt_ && (dspCsr_ & 0x10u)) || (aid2Int_ && (dspCsr_ & 0x2000u));
+        return (aramInt_ && (dspCsr_ & 0x40u)) || (dspInt_ && (dspCsr_ & 0x100u)) || (aidInt_ && (dspCsr_ & 0x10u)) || (aid2Int_ && (dspCsr_ & 0x2000u));
     }
 
     // The TV output carries six channels to a frame instead of two (Latte's register 0x0D006E00, see latte.cpp).
@@ -70,12 +75,19 @@ public:
 
 private:
     void UpdateIrq() { if (irqChanged) irqChanged(); }
+    bool wiiRate32_ = false;
+    std::array<uint8_t, 24 * 4> wiiHistory_{};
+    void ConvertWiiAudio();
     void TvWav();               // audio.tv.wav: what the TV output played, into a file
 
     Bus& bus_;
     DspCore dsp_;
     std::unordered_map<uint32_t, uint32_t> regs_; // the output registers as written, by address
     uint32_t dspCsr_ = 0, dspRomSel_ = 0, dspTask_[6] = {};
+    uint8_t* DmaPointer(uint32_t addr, uint32_t bytes);
+    void AramDma(uint32_t count);
+    uint32_t mainAddr_ = 0, aramAddr_ = 0, aramCount_ = 0;
+    bool bootMail_ = false, aramInt_ = false;
     bool aid2Int_ = false; // second output's block-done interrupt: status bit 12, mask bit 13
     bool dspInt_ = false, aidInt_ = false, dspMailHalf_ = false;
     uint32_t dspMailHi_ = 0, dspAudioAccum_ = 0;

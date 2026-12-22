@@ -4,8 +4,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
-#include <fcntl.h>
-#include <unistd.h>
+#include "host/posix.h"
 
 namespace provision {
 

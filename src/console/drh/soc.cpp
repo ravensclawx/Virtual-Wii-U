@@ -3,7 +3,7 @@
 // This file is the chip itself: its memory map, the registers it only stores, its processor, how its firmware
 // gets into it, and how it is advanced. The blocks it shares with the GamePad's chip are in src/soc; the chips
 // attached to it are the flash (flash.h) and the Wi-Fi chip (wifi.h).
-#include "debug/debug.h"
+#include "debug/switches.h"
 #include "console/drh/soc.h"
 #include "console/drh/flash.h"
 #include "console/drh/wifi.h"
@@ -11,6 +11,7 @@
 #include "console/drh/video.h"
 #include "console/drh/bus.h"
 #include "cpu/arm926/arm926.h"
+#include "cpu/arm926/jit.h"
 #include "soc/dma.h"
 #include "soc/interrupt_controller.h"
 #include "soc/memory.h"
@@ -46,8 +47,10 @@ constexpr int kLineSdHost = 2, kLineSpi = 6,
 struct DrhSoc::Impl : DrhBus::Io, soc::Memory {
     DrhBus bus;
     cpu::Arm926 cpu{ bus, {.bigEndian = false, .resetSctlr = 0x00050078, .checkAccess = true, .name = " DRH"} };
+    std::unique_ptr<cpu::ArmJit> jit = cpu::ArmJit::Create(false, 16u << 20, "DRH");
     bool loaded = false;
     uint64_t now = 0;              // 108 MHz clock periods since reset
+    uint64_t targetNow = 0;        // exact cumulative 108 MHz clock target (0 ppm drift across JIT slices)
     bool trace = false;
 
     // Registers the model only stores (reads return the last value written), with access counts for DumpUnknown.
@@ -269,10 +272,14 @@ struct DrhSoc::Impl : DrhBus::Io, soc::Memory {
         VcaptTrace(addr, true, val);
     }
 
+    void OnIcacheInvalidate() override { if (jit) jit->FlushAll("DRH I-cache invalidate"); }
+
     void Reset() {
         std::memset(bus.ram.get(), 0, DrhBus::kRamSize);
         cpu.Reset(0);
+        if (jit) jit->FlushAll("DRH reset");
         now = 0;
+        targetNow = 0;
         regs.clear();
         // The chip's revision: the low byte of the first system register (the firmware's 0x23cf2 reads it for
         // the version report it gives the console, which IOSU prints as "DRH chip revision"). IOSU uses the
@@ -328,7 +335,8 @@ bool DrhSoc::LoadFirmware(const std::string& path, const std::string& flashPath,
 void DrhSoc::Run(uint64_t cycles) {
     Impl& p = *p_;
     if (!p.loaded) return;
-    const uint64_t target = p.now + cycles;
+    p.targetNow += cycles;
+    const uint64_t target = p.targetNow;
     while (p.now < target) {
         p.timer.Advance();
         if (p.now >= p.video.due) p.video.Publish();
@@ -345,7 +353,20 @@ void DrhSoc::Run(uint64_t cycles) {
         if (p.cpu.waiting && !p.bus.irq) { p.now = limit > p.now ? limit : target; continue; }   // asleep until the next event
         // ASSUMPTION: one instruction per clock period. The processor's real speed is not known.
         const uint32_t budget = uint32_t(std::min<uint64_t>(limit > p.now ? limit - p.now : 1, 4096));
-        const uint32_t ran = p.cpu.Run(budget);
+        uint32_t ran = 0;
+        // Reserve 63 cycles of headroom for the ARM JIT's max 64-instruction block so p.now never
+        // overshoots event deadlines or drifts relative to the console's 59.94 Hz video clock.
+        if (p.jit && budget >= 64u && p.cpu.tapPc == 0 && p.cpu.watchPcs == 0 && p.cpu.watchWrite == 0 && !p.cpu.resetRequest) {
+            if (p.cpu.waiting) {
+                if (p.bus.irq) p.cpu.waiting = false;
+            }
+            if (!p.cpu.waiting && !p.cpu.halted) {
+                p.cpu.TakeInterrupt();
+                ran = p.jit->Run(p.cpu, budget - 63u);
+            }
+        } else {
+            ran = p.cpu.Run(budget);
+        }
         p.now += ran ? ran : 1;
     }
 }

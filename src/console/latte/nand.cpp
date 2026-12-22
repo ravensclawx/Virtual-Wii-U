@@ -11,7 +11,7 @@ NandController::~NandController() {
     SaveOverlays();
 }
 
-void NandController::SaveOverlays() const {
+void NandController::SaveOverlays() {
     slc_.Contents().Save();
     slccmpt_.Contents().Save();
 }
@@ -128,8 +128,11 @@ bool NandController::Write32(uint32_t offset, uint32_t val) {
     case 0x14: eccBuf_ = val; return false;
     case 0x18: bank_ = val; return false;
     case 0x00: {
-        ctrl_ = val;
-        if (!(val & 0x80000000u)) return false; // EXEC not set
+        // Bit 29 reports controller failure. IOS acknowledges an interrupt
+        // with 0x7fffffff, then tests this bit in the waiting thread.
+        // A write without EXEC must never manufacture an error.
+        ctrl_ = val & ~0x20000000u;
+        if (!(val & 0x80000000u)) return false;
 
         uint8_t cmd = uint8_t((val >> 16) & 0xFFu);
         uint32_t size = val & 0xFFFu;

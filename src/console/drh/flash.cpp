@@ -1,5 +1,6 @@
 // See flash.h.
 #include "console/drh/flash.h"
+#include "host/posix.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -27,7 +28,7 @@ void DrhFlash::Save() {
     if (FILE* f = std::fopen(tmp.c_str(), "wb")) {
         const bool ok = std::fwrite(data.data(), 1, data.size(), f) == data.size();
         std::fclose(f);
-        if (ok && std::rename(tmp.c_str(), path.c_str()) == 0) dirty = false;
+        if (ok && host::ReplaceFileAtomic(tmp.c_str(), path.c_str()) == 0) dirty = false;
     }
 }
 

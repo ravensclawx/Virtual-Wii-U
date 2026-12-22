@@ -10,7 +10,7 @@
 // Samples are 16-bit signed little-endian. The codec's volume and mute registers (on I2C) are applied, and the
 // frames go to the GamePad's loudspeaker at 48 kHz.
 //
-// Input (0xF0005480). STAND-IN: only its 180 Hz tick (interrupt line 30), which paces
+// Input (0xF0005480). STAND-IN (PHILOSOPHY.md rule 6): only its 180 Hz tick (interrupt line 30), which paces
 // the firmware's input polling and event dispatch. The microphone's samples come through the block at 0xF0005440 (soc/sound_in.h).
 #include "gamepad/services.h"
 #include <cstdint>

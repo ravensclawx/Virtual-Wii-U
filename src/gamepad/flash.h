@@ -2,7 +2,7 @@
 // What the GamePad's serial flash chip (chips/serial_flash.h, on the system chip's SPI bus) holds. It outlives a
 // restart of the system chip. It is read from flash.bin.overlay when there is one, else from the dump
 // flash.bin, and written to the overlay only.
-// ASSUMPTION: the part, a 32 MiB Macronix (its identity answer is an MX25L256's).
+// ASSUMPTION (PHILOSOPHY.md rule 6): the part, a 32 MiB Macronix (its identity answer is an MX25L256's).
 #include <cstdint>
 #include <string>
 #include <vector>

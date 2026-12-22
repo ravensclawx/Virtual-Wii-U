@@ -47,7 +47,8 @@ bool ChargerIn();
 // The battery's charge: 6 full .. 2 low, and 1 empty, at which the firmware switches the GamePad off.
 void Battery(int level);
 int BatteryLevel();
-void Tag(const char* path);                      // a tag dump on the NFC reader; null takes it away
+bool TagPresent();
+bool Tag(const char* path, std::string* error = nullptr);                      // a tag dump on the NFC reader; null takes it away
 // The screen as it is now: kScreenWidth x kScreenHeight, bytes R G B A.
 // Returns whether the GamePad had power when this frame was published.
 bool Screen(uint8_t* rgba);
