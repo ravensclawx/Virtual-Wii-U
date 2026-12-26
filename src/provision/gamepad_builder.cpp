@@ -124,17 +124,16 @@ bool BuildGamepadFiles(const std::string& gamepadDir, Region region,
     const uint8_t uicRegion = (region == Region::JPN) ? 0x00u : (region == Region::EUR) ? 0x02u : 0x01u;
     WriteUicBlock(eeprom, 0x1200, &board, 1);
     WriteUicBlock(eeprom, 0x1203, &uicRegion, 1);
-    // Language bank & version record at 0x1356..0x135B (6 bytes, no +0x80 backup):
-    // LVC_ reads LE32(0x1356) where bits [7:0] = language bank ID and bits [31:8] = 24-bit language version,
+    // Language slot & version record at 0x1356..0x135B (6 bytes, no +0x80 backup):
+    // LVC_ reads LE32(0x1356) where bits [7:0] = flash slot of the language pack (0 = 0x0900000, 1 = 0x1100000;
+    // any other value stops the firmware with error 165-6606, 0x2d44e) and bits [31:8] = 24-bit language version,
     // followed by 2-byte CRC-16 LE. DRC language file header bytes [0..3] are [bankId, verHi, verLo, verRev].
     uint8_t langRec[6]{};
     if (langBlob && langBlob->size() >= 4) {
-        langRec[0] = (*langBlob)[0];
         langRec[1] = (*langBlob)[3];
         langRec[2] = (*langBlob)[2];
         langRec[3] = (*langBlob)[1];
     } else {
-        langRec[0] = (region == Region::JPN) ? 0x0Cu : (region == Region::EUR) ? 0x04u : 0x00u;
         langRec[1] = 0x00u;
         langRec[2] = 0x02u;
         langRec[3] = 0x17u;

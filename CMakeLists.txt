@@ -322,7 +322,7 @@ add_test(NAME ui_scaled_check COMMAND ui_layout_check)
 set_tests_properties(ui_scaled_check PROPERTIES ENVIRONMENT "QT_SCALE_FACTOR=1.25")
 set_tests_properties(ui_layout_check ui_scaled_check PROPERTIES TIMEOUT 45)
 add_executable(setup_check EXCLUDE_FROM_ALL tests/setup_check.cpp)
-target_link_libraries(setup_check PRIVATE virtual_wii_u_provision)
+target_link_libraries(setup_check PRIVATE virtual_wii_u_provision virtual_wii_u_core)
 add_test(NAME setup_check COMMAND setup_check)
 # controller_check (AppKit) was macOS-only; host controllers are checked by host_pad_check.
 set(virtual_wii_u_checks nfc_check install_check bt_module_check gpu_readback_check display_overlay_check remote_speaker_check wii_remote_check texture_format_check hdmi_check restart_check vwii_check sector_overlay_check removable_media_check usb_keyboard_check shader_binding_check dsp_mail_check softap_check geometry_check shader_run_check host_pad_check)

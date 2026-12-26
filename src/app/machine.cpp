@@ -10,6 +10,9 @@
 #include "console/smc.h"
 #include "console/memory.h"
 #include "gamepad/gamepad.h"
+#include "host/storage/image_file.h"
+#include "provision/isfs_builder.h"
+#include "provision/otp_seeprom.h"
 #include "remote/speaker.h"
 #include "remote/wii_remote.h"
 
@@ -113,7 +116,22 @@ private:
 
 }
 
+static void RepairConsoleFiles(const std::string& consoleDir) {
+    provision::VirtualConsoleIdentity id;
+    provision::Region region;
+    std::string error;
+    host::PageImage slc;
+    if (!provision::LoadConsoleIdentity(consoleDir + "/otp.bin", consoleDir + "/seeprom.bin", id, region, error) ||
+        !slc.Open(consoleDir + "/slc.bin", "SLC")) return;
+    if (!provision::RepairWirelessCountry(id.slcKey, id.slcHmac,
+            [&](uint32_t page, uint8_t* out) { slc.ReadPage(page, out); },
+            [&](uint32_t page, const uint8_t* in) { slc.WritePage(page, in); })) return;
+    slc.Save();
+    std::printf("[SLC] sys_prod.xml: the 5 GHz country code is now EU/24, which the GamePad host chip accepts\n");
+}
+
 int RunMachine(const MachineConfig& cfg, Frontend& fe) {
+    RepairConsoleFiles(cfg.root + "/system/console");
     Machine machine(cfg, fe);
     int status = console::Run(cfg, machine);
     return fe.missingBootKey.empty() ? status : 1;
