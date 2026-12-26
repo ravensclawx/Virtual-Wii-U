@@ -70,6 +70,14 @@ struct Uic::Impl {
         FILE *f = fopen((dir + "/uic_eeprom.bin.overlay").c_str(), "wb");
         if (f) { fwrite(eeprom, 1, EE_SIZE, f); fclose(f); }
     }
+    void RepairLanguageSlot(void) {
+        uint8_t *p = &eeprom[0x1356 - EE_BASE];
+        if (p[0] <= 1 || Crc16(p, 4) != (p[4] | p[5] << 8)) return;
+        fprintf(stderr, "[uic] language slot %d in the EEPROM is not valid; using slot 0\n", p[0]);
+        p[0] = 0;
+        const uint16_t c = Crc16(p, 4);
+        p[4] = uint8_t(c); p[5] = uint8_t(c >> 8);
+    }
     /* The touch panel. STAND-IN: no panel is modelled; its raw reading for a finger at a place on the screen is
        taken to be the one the stored calibration maps back to that place, so the picture under the finger is
        what gets touched, also after a calibration in System Settings (which rewrites the record with command 02).
@@ -130,7 +138,7 @@ struct Uic::Impl {
         boot_param = (uint8_t)bootMode;
         FILE *f = fopen((dir + "/uic_eeprom.bin.overlay").c_str(), "rb");
         if (!f) f = fopen((dir + "/uic_eeprom.bin").c_str(), "rb");
-        if (f && fread(eeprom, 1, EE_SIZE, f) == EE_SIZE) { fclose(f); return; }
+        if (f && fread(eeprom, 1, EE_SIZE, f) == EE_SIZE) { fclose(f); RepairLanguageSlot(); return; }
         if (f) fclose(f);
         memset(eeprom, 0xff, EE_SIZE);
         uint8_t board = 0x21;   /* main version 1, sub version 2 */

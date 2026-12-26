@@ -1,8 +1,15 @@
 #include "host/controller_tables.h"
 #include "provision/keys.h"
+#include "provision/isfs_builder.h"
 #include "provision/manifests.h"
+#include "provision/otp_seeprom.h"
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <map>
 #include <set>
+#include <string>
+#include <vector>
 
 int main() {
     using namespace provision;
@@ -51,6 +58,54 @@ int main() {
 
     for (int bytes : {0, 63, 64, 65, 512, 1024}) {
         if (ParseEspressoBank(std::string(bytes, 0), keys) || keys.vwiiAncastKey[0] != 0xBB) return 22;
+    }
+
+    for (Region region : {Region::USA, Region::EUR, Region::JPN}) {
+        const auto id = GenerateConsoleIdentity(region, keys);
+        const bool accepted = (id.countryCode == "Q2" && id.countryCodeRev == 7) ||
+                              (id.countryCode == "EU" && id.countryCodeRev == 24);
+        if (!accepted) return 23;
+    }
+
+    for (const std::string country : {"EU", "JP", "Q2"}) {
+        const auto id = GenerateConsoleIdentity(Region::EUR, keys);
+        const std::string path = "setup_check_slc.bin";
+        const std::string xml = "  <5ghz_country_code>" + country + "</5ghz_country_code>\n"
+            "  <5ghz_country_code_revision>1</5ghz_country_code_revision>\n  <code_id>FE</code_id>\n";
+        IsfsBuilder slc(true, id.slcKey, id.slcHmac);
+        slc.AddFile("/sys/config/sys_prod.xml", std::vector<uint8_t>(xml.begin(), xml.end()));
+        std::string error;
+        if (!slc.WriteImage(path, error)) return 24;
+        std::map<uint32_t, std::vector<uint8_t>> written;
+        std::ifstream image(path, std::ios::binary);
+        auto read = [&](uint32_t page, uint8_t* out) {
+            if (auto it = written.find(page); it != written.end()) { std::copy(it->second.begin(), it->second.end(), out); return; }
+            image.seekg(std::streamoff(page) * 2112);
+            image.read(reinterpret_cast<char*>(out), 2112);
+        };
+        auto write = [&](uint32_t page, const uint8_t* in) { written[page].assign(in, in + 2112); };
+        const bool repaired = RepairWirelessCountry(id.slcKey, id.slcHmac, read, write);
+        const bool again = RepairWirelessCountry(id.slcKey, id.slcHmac, read, write);
+
+        bool matches = true;
+        if (repaired) {
+            const std::string fixed = "  <5ghz_country_code>EU</5ghz_country_code>\n"
+                "  <5ghz_country_code_revision>24</5ghz_country_code_revision>\n <code_id>FE</code_id>\n";
+            IsfsBuilder expected(true, id.slcKey, id.slcHmac);
+            expected.AddFile("/sys/config/sys_prod.xml", std::vector<uint8_t>(fixed.begin(), fixed.end()));
+            image.close();
+            if (!expected.WriteImage(path, error)) return 25;
+            image.open(path, std::ios::binary);
+            for (const auto& [page, data] : written) {
+                std::vector<uint8_t> want(2112);
+                image.seekg(std::streamoff(page) * 2112);
+                image.read(reinterpret_cast<char*>(want.data()), 2112);
+                matches = matches && want == data;
+            }
+        }
+        image.close();
+        std::filesystem::remove(path);
+        if (repaired != (country != "Q2") || again || !matches || written.size() != (repaired ? 8u : 0u)) return 26;
     }
 
     // Synthetic permutations exercise bounds checking and rejection of incomplete tables.

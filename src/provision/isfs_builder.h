@@ -3,6 +3,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -46,5 +47,9 @@ private:
     std::vector<uint8_t> boot1Image_;
     std::vector<Node> nodes_;
 };
+
+bool RepairWirelessCountry(const std::array<uint8_t, 16>& aesKey, const std::array<uint8_t, 20>& hmacKey,
+                           const std::function<void(uint32_t page, uint8_t* out)>& readPage,
+                           const std::function<void(uint32_t page, const uint8_t* in)>& writePage);
 
 } // namespace provision

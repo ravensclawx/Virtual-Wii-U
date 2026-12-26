@@ -29,6 +29,9 @@ void PutBe32(uint8_t* p, uint32_t v) {
     p[0] = uint8_t(v >> 24); p[1] = uint8_t(v >> 16); p[2] = uint8_t(v >> 8); p[3] = uint8_t(v);
 }
 
+uint16_t GetBe16(const uint8_t* p) { return uint16_t(p[0] << 8 | p[1]); }
+uint32_t GetBe32(const uint8_t* p) { return uint32_t(GetBe16(p)) << 16 | GetBe16(p + 2); }
+
 uint8_t Parity(uint8_t x) {
     uint8_t p = 0;
     while (x) { p ^= (x & 1u); x >>= 1; }
@@ -85,6 +88,47 @@ void Aes128CbcEncrypt(const uint8_t key[16], const uint8_t* in, uint8_t* out, si
     EVP_EncryptUpdate(ctx, out, &outl, in, static_cast<int>(len));
     EVP_EncryptFinal_ex(ctx, out + outl, &finl);
     EVP_CIPHER_CTX_free(ctx);
+}
+
+void Aes128CbcDecrypt(const uint8_t key[16], const uint8_t* in, uint8_t* out, size_t len) {
+    static const uint8_t kZeroIv[16] = {};
+    EVP_CIPHER_CTX* ctx = EVP_CIPHER_CTX_new();
+    int outl = 0, finl = 0;
+    EVP_DecryptInit_ex(ctx, EVP_aes_128_cbc(), nullptr, key, kZeroIv);
+    EVP_CIPHER_CTX_set_padding(ctx, 0);
+    EVP_DecryptUpdate(ctx, out, &outl, in, static_cast<int>(len));
+    EVP_DecryptFinal_ex(ctx, out + outl, &finl);
+    EVP_CIPHER_CTX_free(ctx);
+}
+
+std::vector<uint8_t> EncodeFileCluster(const uint8_t aesKey[16], const uint8_t hmacKey[20], uint32_t uid,
+                                       const std::string& name, uint32_t seq, uint32_t fstIndex, const uint8_t* plain) {
+    // File cluster HMAC seed (64 bytes): uid(4) + name(12) + iblk(4) + ifst(4) + x3(4) + 36 zeros
+    uint8_t seed[64] = {};
+    PutBe32(&seed[0], uid);
+    std::memcpy(&seed[4], name.c_str(), std::min<size_t>(12, name.size()));
+    PutBe32(&seed[16], seq);
+    PutBe32(&seed[20], fstIndex);
+    PutBe32(&seed[24], 0u);
+    uint8_t hmac[20] = {};
+    ComputeHmacSha1(hmacKey, seed, plain, kClusterBytes, hmac);
+
+    std::vector<uint8_t> encCl(kClusterBytes), pages(kPagesPerCluster * kPageTotal);
+    Aes128CbcEncrypt(aesKey, plain, encCl.data(), kClusterBytes);
+    for (uint32_t p = 0; p < kPagesPerCluster; p++) {
+        uint8_t* page = &pages[p * kPageTotal];
+        uint8_t* spare = page + kPageData;
+        std::memcpy(page, &encCl[p * kPageData], kPageData);
+        spare[0] = 0xFF;
+        if (p == 6) {
+            std::memcpy(&spare[1], hmac, 20);
+            std::memcpy(&spare[21], hmac, 12);
+        } else if (p == 7) {
+            std::memcpy(&spare[1], hmac + 12, 8);
+        }
+        ComputePageEcc(page, &spare[0x30]);
+    }
+    return pages;
 }
 
 bool WritePageAt(int fd, uint32_t pageIdx, const uint8_t data[kPageData], const uint8_t spare[kPageSpare]) {
@@ -287,7 +331,7 @@ bool IsfsBuilder::WriteImage(const std::string& outputPath, std::string& error) 
     }
 
     // Write every file's clusters (AES-128-CBC encrypted + HMAC + Hamming ECC, or raw ECC-only for scfm.img)
-    std::vector<uint8_t> plainCl(kClusterBytes), encCl(kClusterBytes);
+    std::vector<uint8_t> plainCl(kClusterBytes);
     for (size_t idx = 0; idx < nodes_.size(); idx++) {
         const Node& n = nodes_[idx];
         if (n.isDir) continue;
@@ -339,30 +383,10 @@ bool IsfsBuilder::WriteImage(const std::string& outputPath, std::string& error) 
                 continue;
             }
 
-            // File cluster HMAC seed (64 bytes): uid(4) + name(12) + iblk(4) + ifst(4) + x3(4) + 36 zeros
-            uint8_t seed[64] = {};
-            PutBe32(&seed[0], n.uid);
-            std::memcpy(&seed[4], n.name.c_str(), std::min<size_t>(12, n.name.size()));
-            PutBe32(&seed[16], seq);
-            PutBe32(&seed[20], uint32_t(idx));
-            PutBe32(&seed[24], 0u);
-            uint8_t hmac[20] = {};
-            ComputeHmacSha1(hmacKey_.data(), seed, plainCl.data(), kClusterBytes, hmac);
-
-            Aes128CbcEncrypt(aesKey_.data(), plainCl.data(), encCl.data(), kClusterBytes);
-
+            const auto pages = EncodeFileCluster(aesKey_.data(), hmacKey_.data(), n.uid, n.name, seq, uint32_t(idx), plainCl.data());
             for (uint32_t p = 0; p < kPagesPerCluster; p++) {
-                uint8_t spare[kPageSpare] = {};
-                spare[0] = 0xFF;
-                if (p == 6) {
-                    std::memcpy(&spare[1], hmac, 20);
-                    std::memcpy(&spare[21], hmac, 12);
-                } else if (p == 7) {
-                    std::memcpy(&spare[1], hmac + 12, 8);
-                }
-                const uint8_t* pgData = encCl.data() + p * kPageData;
-                ComputePageEcc(pgData, &spare[0x30]);
-                if (!WritePageAt(fd, cl * kPagesPerCluster + p, pgData, spare)) {
+                const uint8_t* page = &pages[p * kPageTotal];
+                if (!WritePageAt(fd, cl * kPagesPerCluster + p, page, page + kPageData)) {
                     ::close(fd);
                     error = "Failed writing file cluster to " + outputPath;
                     return false;
@@ -423,6 +447,62 @@ bool IsfsBuilder::WriteImage(const std::string& outputPath, std::string& error) 
     ::fsync(fd);
     ::close(fd);
     return true;
+}
+
+bool RepairWirelessCountry(const std::array<uint8_t, 16>& aesKey, const std::array<uint8_t, 20>& hmacKey,
+                           const std::function<void(uint32_t page, uint8_t* out)>& readPage,
+                           const std::function<void(uint32_t page, const uint8_t* in)>& writePage) {
+    auto readClusters = [&](uint32_t first, uint32_t count) {
+        std::vector<uint8_t> data(size_t(count) * kClusterBytes);
+        uint8_t page[kPageTotal];
+        for (uint32_t p = 0; p < count * kPagesPerCluster; p++) {
+            readPage(first * kPagesPerCluster + p, page);
+            std::memcpy(&data[size_t(p) * kPageData], page, kPageData);
+        }
+        return data;
+    };
+
+    constexpr uint32_t kSuperSlots = 64;
+    constexpr uint32_t kSuperStart = kTotalClusters - kSuperSlots * kSuperClusters;
+    uint32_t newest = 0, generation = 0;
+    for (uint32_t slot = 0; slot < kSuperSlots; slot++) {
+        const uint32_t cluster = kSuperStart + slot * kSuperClusters;
+        uint8_t page[kPageTotal];
+        readPage(cluster * kPagesPerCluster, page);
+        if (std::memcmp(page, "SFS!", 4) == 0 && GetBe32(page + 4) >= generation) {
+            newest = cluster;
+            generation = GetBe32(page + 4);
+        }
+    }
+    if (!newest) return false;
+
+    const auto sb = readClusters(newest, kSuperClusters);
+    constexpr size_t kFstOffset = 0x1000C, kFstEntries = 6143;
+    const std::string name = "sys_prod.xml";
+    for (size_t idx = 0; idx < kFstEntries; idx++) {
+        const uint8_t* e = &sb[kFstOffset + idx * 32];
+        const uint32_t cluster = GetBe16(e + 14), size = GetBe32(e + 18), uid = GetBe32(e + 22);
+        if (std::memcmp(e, name.data(), 12) != 0 || (e[12] & 3u) != 1u || cluster >= kSuperStart || !size || size > kClusterBytes) continue;
+
+        const auto encrypted = readClusters(cluster, 1);
+        std::vector<uint8_t> plain(kClusterBytes);
+        Aes128CbcDecrypt(aesKey.data(), encrypted.data(), plain.data(), kClusterBytes);
+        std::string xml(plain.begin(), plain.begin() + long(size));
+        auto replace = [&](const std::string& from, const std::string& to) {
+            const size_t at = xml.find(from);
+            if (at == std::string::npos) return false;
+            xml.replace(at, from.size(), to);
+            return true;
+        };
+        if (!replace(">1</5ghz_country_code_revision>\n  <", ">24</5ghz_country_code_revision>\n <")) return false;
+        if (!replace(">JP</5ghz_country_code>", ">EU</5ghz_country_code>") &&
+            xml.find(">EU</5ghz_country_code>") == std::string::npos) return false;
+        std::copy(xml.begin(), xml.end(), plain.begin());
+        const auto pages = EncodeFileCluster(aesKey.data(), hmacKey.data(), uid, name, 0, uint32_t(idx), plain.data());
+        for (uint32_t p = 0; p < kPagesPerCluster; p++) writePage(cluster * kPagesPerCluster + p, &pages[p * kPageTotal]);
+        return true;
+    }
+    return false;
 }
 
 } // namespace provision

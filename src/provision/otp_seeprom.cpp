@@ -63,11 +63,11 @@ VirtualConsoleIdentity GenerateConsoleIdentity(Region region, const SystemKeys& 
 
     if (region == Region::JPN) {
         id.productArea = 1; id.gameRegion = 1; id.ntscPal = "NTSC";
-        id.countryCode = "JP"; id.countryCodeRev = 1;
+        id.countryCode = "EU"; id.countryCodeRev = 24;
         id.codeId = "FJ"; id.serialId = "100000001"; id.modelNumber = "WUP-101(01)";
     } else if (region == Region::EUR) {
         id.productArea = 4; id.gameRegion = 4; id.ntscPal = "PAL";
-        id.countryCode = "EU"; id.countryCodeRev = 1;
+        id.countryCode = "EU"; id.countryCodeRev = 24;
         id.codeId = "FE"; id.serialId = "100000001"; id.modelNumber = "WUP-101(03)";
     } else {
         id.productArea = 2; id.gameRegion = 2; id.ntscPal = "NTSC";
@@ -261,9 +261,14 @@ bool LoadConsoleIdentity(const std::string& otpPath, const std::string& seepromP
         out.ntscPal = (outRegion == Region::EUR) ? "PAL" : "NTSC";
 
     out.countryCode = ReadAsciiField(&seep[0x154], 2);
-    if (out.countryCode.empty())
-        out.countryCode = (outRegion == Region::JPN) ? "JP" : (outRegion == Region::EUR) ? "EU" : "Q2";
     out.countryCodeRev = uint8_t(GetBe16(&seep[0x156]));
+    if (out.countryCode.empty()) {
+        out.countryCode = (outRegion == Region::USA) ? "Q2" : "EU";
+        out.countryCodeRev = (outRegion == Region::USA) ? 7 : 24;
+    } else if (out.countryCodeRev == 1 && (out.countryCode == "EU" || out.countryCode == "JP")) {
+        out.countryCode = "EU";
+        out.countryCodeRev = 24;
+    }
 
     out.codeId = ReadAsciiField(&seep[0x158], 8);
     out.serialId = ReadAsciiField(&seep[0x160], 16);
